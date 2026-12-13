@@ -1,0 +1,39 @@
+# Rust builds and local packages
+/target/
+/dist/
+# Private development records and machine-specific captures. Public docs live in docs/.
+/doc/
+/.idea/
+/.vscode/
+/.impeccable/
+/.playwright-cli/
+*.log
+*.dmp
+*.pdb
+*.tmp
+.DS_Store
+Thumbs.db
+__pycache__/
+*.py[cod]
+.venv/
+/vendor/*/.cargo-ok
+/vendor/*/.cargo_vcs_info.json
+/vendor/*/Cargo.lock
+
+# Profiles, SSH material and local secrets
+.env
+.env.*
+!.env.example
+.ssh/
+*.pem
+*.ppk
+*.key
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
+id_ecdsa*
+connections.json
+known_hosts.json
+gpui-settings.json
+local-edits/

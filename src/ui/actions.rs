@@ -1,0 +1,867 @@
+use super::*;
+impl Rusth {
+    pub(super) fn select(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
+        self.active = id;
+        self.tip = None;
+        if let Some(index) = self.sessions.iter().position(|t| t.id == id) {
+            self.tab_scroll.scroll_to_item(index);
+        }
+        self.popup = None;
+        self.filter_open = false;
+        self.editing_path = false;
+        self.filter.update(cx, |f, c| f.set("", c));
+        w.focus(&self.focus, cx);
+        if let Some((h, changed)) = self.get(id).and_then(|s| s.trust.clone()) {
+            self.show(Modal::Host(id, h, changed), w, cx)
+        }
+        cx.notify()
+    }
+    pub(super) fn close(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.sessions.iter().position(|s| s.id == id) else {
+            return;
+        };
+        self.sessions.remove(index);
+        if self.active == id {
+            let next = self.sessions.get(index).or_else(|| self.sessions.last());
+            self.select(next.map_or(0, |s| s.id), w, cx)
+        }
+    }
+    pub(super) fn request_close(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .get(id)
+            .is_some_and(|s| s.term.online || s.pending.is_some() || s.job.is_some())
+        {
+            self.show(Modal::Close(id), w, cx)
+        } else {
+            self.close(id, w, cx)
+        }
+    }
+    pub(super) fn start(
+        &mut self,
+        c: ConnectionInfo,
+        secret: Option<String>,
+        replace: Option<Id>,
+        approved: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if c.auth_method == AuthMethod::Password && !c.has_saved_secret && secret.is_none() {
+            self.show(Modal::Password(c, replace), w, cx);
+            return;
+        }
+        self.serial += 1;
+        let id = self.serial;
+        let mut tab = Session::new(id, c.clone(), secret.clone());
+        let banner = format!("\x1b[90mRusth SSH · {}\x1b[0m\r\n\r\n", tab.host());
+        tab.term.write(banner.as_bytes(), &self.prefs, self.p);
+        let cancel = tab.cancel.clone();
+        if let Some(index) = self.sessions.iter().position(|s| Some(s.id) == replace) {
+            let old = &mut self.sessions[index];
+            if old.failed.is_some() {
+                tab.reconnecting = true;
+                std::mem::swap(&mut tab.term, &mut old.term);
+                tab.term.reset(&self.prefs, self.p)
+            }
+            self.sessions[index] = tab
+        } else {
+            self.sessions.push(tab)
+        }
+        self.select(id, w, cx);
+        self.state.run(
+            self.state
+                .clone()
+                .login(id, c, secret, approved, self.tx.clone(), cancel),
+        );
+    }
+    pub(super) fn show(&mut self, m: Modal, w: &mut Window, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.form_no += 1;
+        self.form_error.clear();
+        self.fields.clear();
+        self.checked = false;
+        self.revealed = false;
+        self.saving = false;
+        match &m {
+            Modal::Form(id) => {
+                let c = self.connections.iter().find(|c| Some(&c.id) == id.as_ref());
+                self.save = c.is_some_and(|c| c.has_saved_secret);
+                self.key = c.is_some_and(|c| c.auth_method == AuthMethod::PrivateKey);
+                self.fields = vec![
+                    Self::field(cx, c.map_or("", |c| &c.name), "默认使用主机地址", false),
+                    Self::field(cx, c.map_or("", |c| &c.host), "主机名或 IP 地址", false),
+                    Self::field(cx, &c.map_or(22, |c| c.port).to_string(), "22", false),
+                    Self::field(cx, c.map_or("", |c| &c.username), "用户名", false),
+                    Self::field(
+                        cx,
+                        "",
+                        if self.save {
+                            "留空保留已保存的凭据"
+                        } else {
+                            "输入凭据"
+                        },
+                        true,
+                    ),
+                    Self::field(
+                        cx,
+                        c.and_then(|c| c.key_path.as_deref()).unwrap_or(""),
+                        "留空使用 ~/.ssh 默认私钥",
+                        false,
+                    ),
+                ];
+            }
+            Modal::Password(..) => self
+                .fields
+                .push(Self::field(cx, "", "仅用于本次连接", true)),
+            Modal::Host(_, _, true) => {
+                self.fields
+                    .push(Self::field(cx, "", "输入新的完整指纹", false))
+            }
+            Modal::Name(_, path) => self.fields.push(Self::field(
+                cx,
+                path.as_ref()
+                    .and_then(|s| s.rsplit('/').next())
+                    .unwrap_or(""),
+                "输入名称",
+                false,
+            )),
+            Modal::Properties(_, _, _, Some(mode)) => {
+                self.fields
+                    .push(Self::field(cx, &format!("{mode:03o}"), "八进制权限", false))
+            }
+            Modal::Snippet(command) => self.fields.push(Self::field(
+                cx,
+                command.as_deref().unwrap_or_default(),
+                "输入常用命令",
+                false,
+            )),
+            _ => (),
+        }
+        if matches!(m, Modal::Name(_, Some(_))) {
+            self.fields[0].update(cx, |f, c| f.select_filename(c));
+        }
+        self.modal = Some(m);
+        let handle = self
+            .fields
+            .first()
+            .map(|f| f.read(cx).focus_handle.clone())
+            .unwrap_or_else(|| self.focus.clone());
+        w.focus(&handle, cx);
+        cx.notify()
+    }
+    pub(super) fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let files = matches!(self.modal, Some(Modal::Name(..) | Modal::Properties(..)));
+        self.modal = None;
+        self.popup = None;
+        self.fields.clear();
+        self.form_error.clear();
+        self.saving = false;
+        w.focus(if files { &self.file_focus } else { &self.focus }, cx);
+        cx.notify()
+    }
+    pub(super) fn cancel_modal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if let Some(Modal::Paste(id)) = self.modal {
+            if let Some(t) = self.tab(id) {
+                t.term.pasted = None;
+            }
+        }
+        if let Some(Modal::Host(id, ..)) = self.modal {
+            self.close(id, w, cx)
+        }
+        self.dismiss(w, cx)
+    }
+    pub(super) fn confirm(&mut self, connect: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let Some(m) = self.modal.clone() else { return };
+        let first = self.text(0, cx);
+        let tx = self.tx.clone();
+        let st = self.state.clone();
+        match m {
+            Modal::Form(id) => {
+                if !self.save
+                    && !self.checked
+                    && self
+                        .connections
+                        .iter()
+                        .any(|c| Some(&c.id) == id.as_ref() && c.has_saved_secret)
+                {
+                    self.checked = true;
+                    self.error("保存将清除这条连接已保存的凭据。再次保存以确认。");
+                    return;
+                }
+                let host = self.text(1, cx).trim().to_string();
+                let name = if first.trim().is_empty() {
+                    host.clone()
+                } else {
+                    first
+                };
+                let Ok(port) = self.text(2, cx).parse::<u16>() else {
+                    self.error("请输入 1–65535 的端口");
+                    return;
+                };
+                let secret = Some(self.text(4, cx)).filter(|s| !s.is_empty());
+                let key = self.key;
+                let input = ConnectionInput {
+                    id,
+                    name,
+                    host,
+                    port,
+                    username: self.text(3, cx),
+                    auth_method: if key {
+                        AuthMethod::PrivateKey
+                    } else {
+                        AuthMethod::Password
+                    },
+                    key_path: Some(self.text(5, cx)).filter(|s| key && !s.trim().is_empty()),
+                    password: if !key { secret.clone() } else { None },
+                    passphrase: if key { secret.clone() } else { None },
+                    save_secret: self.save,
+                };
+                self.saving = true;
+                self.state.run(async move {
+                    let mut v = st.vault.lock().await;
+                    let r = v
+                        .save(&input)
+                        .await
+                        .map(|c| (v.list(), connect.then_some((c, secret))))
+                        .map_err(crate::string_error);
+                    let _ = tx.try_send(Msg::Saved(r));
+                });
+                return;
+            }
+            Modal::Remove(c) => {
+                self.saving = true;
+                self.state.run(async move {
+                    let mut v = st.vault.lock().await;
+                    let r = v
+                        .delete(&c.id)
+                        .await
+                        .map(|_| (v.list(), None))
+                        .map_err(crate::string_error);
+                    let _ = tx.try_send(Msg::Saved(r));
+                });
+                return;
+            }
+            Modal::Password(c, replace) => {
+                if first.is_empty() && c.auth_method == AuthMethod::Password {
+                    self.error("请输入密码");
+                    return;
+                }
+                self.dismiss(w, cx);
+                self.start(c, Some(first), replace, None, w, cx);
+                return;
+            }
+            Modal::Host(id, h, changed) => {
+                if changed && (!self.checked || first != h.fingerprint) {
+                    self.error("请核实新指纹，勾选确认并完整输入指纹");
+                    return;
+                }
+                let Some(s) = self.get(id) else { return };
+                let (c, secret) = (s.c.clone(), s.secret.clone());
+                self.dismiss(w, cx);
+                self.start(c, secret, Some(id), Some(h.fingerprint), w, cx);
+                return;
+            }
+            Modal::Quit => {
+                self.sessions.clear();
+                w.remove_window();
+                return;
+            }
+            Modal::Close(id) => self.close(id, w, cx),
+            Modal::Name(id, old) => {
+                if !prefs::valid_name(&first) {
+                    self.error("名称不能为空、.、.. 或包含斜线和控制字符");
+                    return;
+                }
+                let Some(t) = self.get(id) else { return };
+                let dir = old
+                    .as_deref()
+                    .map(sftp::remote_parent)
+                    .unwrap_or_else(|| t.path.clone());
+                let path = sftp::remote_join(&dir, &first);
+                if old.as_deref() == Some(path.as_str()) {
+                    self.dismiss(w, cx);
+                    return;
+                }
+                if t.locked(&path) || old.as_ref().is_some_and(|a| t.locked(a)) {
+                    self.error("此路径正在等待删除，请先撤销");
+                    return;
+                }
+                if t.files.iter().any(|e| e.path == path) {
+                    self.error("已存在同名文件或目录");
+                    return;
+                }
+                self.job(
+                    id,
+                    if let Some(s) = old {
+                        Job::Rename(s, path)
+                    } else {
+                        Job::Mkdir(path)
+                    },
+                )
+            }
+            Modal::Properties(id, path, _, Some(old)) => {
+                let Ok(mode) = u32::from_str_radix(first.trim(), 8) else {
+                    self.error("请输入八进制权限，例如 644");
+                    return;
+                };
+                if mode > 0o7777 {
+                    self.error("无效的权限");
+                    return;
+                }
+                if mode != old {
+                    self.job(id, Job::Chmod(path, mode, old))
+                }
+            }
+            Modal::Properties(..) => (),
+            Modal::Confirm(id, job, _) => {
+                if let Job::Delete(ref path, _) = job {
+                    if self.prefs.undo > 0 {
+                        let expiry = Instant::now() + Duration::from_secs(self.prefs.undo.into());
+                        let name = path.clone();
+                        if let Some(t) = self.tab(id) {
+                            if t.pending.is_some() || t.job.is_some() {
+                                self.error("请等待当前操作完成");
+                                return;
+                            }
+                            t.pending = Some((job, expiry, name))
+                        }
+                        self.dismiss(w, cx);
+                        return;
+                    }
+                }
+                self.job(id, job)
+            }
+            Modal::Paste(id) => {
+                if let Some(t) = self.tab(id) {
+                    if let Some(s) = t.term.pasted.take() {
+                        t.term.raw(s.replace('\n', "\r"))
+                    }
+                }
+            }
+            Modal::Snippet(original) => {
+                if first.trim().is_empty() || first.chars().any(char::is_control) {
+                    self.error("请输入一条有效命令");
+                    return;
+                }
+                if let Some(command) = original {
+                    self.prefs.history.retain(|entry| entry.command != command);
+                }
+                self.prefs.record(first);
+                self.prefs.history[0].favorite = true;
+                self.store()
+            }
+        }
+        self.dismiss(w, cx)
+    }
+    pub(super) fn browse(&mut self, id: Id, path: String) {
+        let Some(t) = self.tab(id) else { return };
+        if !t.term.online {
+            return;
+        }
+        t.seq += 1;
+        t.loading = true;
+        t.fs_error = None;
+        let seq = t.seq;
+        let st = self.state.clone();
+        let tx = self.tx.clone();
+        self.state.run(async move {
+            let r = st.list(id, path).await.map_err(|e| e.to_string());
+            let _ = tx.try_send(Msg::List(id, seq, r));
+        })
+    }
+    pub(super) fn refresh_files(&mut self, id: Id) {
+        if let Some(t) = self.get(id) {
+            self.browse(
+                id,
+                if t.path.is_empty() {
+                    ".".into()
+                } else {
+                    t.path.clone()
+                },
+            )
+        }
+    }
+    pub(super) fn job(&mut self, id: Id, op: Job) {
+        let Some(t) = self.tab(id) else { return };
+        if t.job.is_some() || t.pending.is_some() {
+            self.error("请先完成或撤销当前操作");
+            return;
+        }
+        let flag = sftp::new_cancel_flag();
+        let flow = motion::Flow::for_job(&op);
+        let status = match flow {
+            Some(motion::Flow::Upload) => "准备上传…",
+            Some(motion::Flow::Download) => "准备下载…",
+            Some(motion::Flow::Delete) => "准备删除…",
+            None => "正在处理…",
+        };
+        t.job = Some(RunningJob {
+            op: op.clone(),
+            cancel: flag.clone(),
+            status: status.into(),
+            percent: None,
+            flow: flow.map(|f| (f, Instant::now())),
+        });
+        let st = self.state.clone();
+        let tx = self.tx.clone();
+        self.state.run(async move {
+            let result = st
+                .job(id, op, flag, tx.clone())
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.try_send(Msg::Done(id, result));
+        })
+    }
+    pub(super) fn inspect(&mut self, id: Id, e: RemoteEntry, delete: bool) {
+        if self.get(id).is_none_or(|t| t.locked(&e.path)) {
+            self.error("此项正在等待删除");
+            return;
+        }
+        let tx = self.tx.clone();
+        let st = self.state.clone();
+        self.state.run(async move {
+            let r = async {
+                let ssh = st.sessions.get(&id.to_string()).await?;
+                if delete {
+                    let (f, d) = sftp::remote_tree_stats(&ssh.sftp, &e.path).await?;
+                    Ok::<_, rusth_core::CoreError>(Msg::ConfirmDelete(id, e, f, d))
+                } else {
+                    let mut p = sftp::remote_properties(&ssh.sftp, &e.path).await?;
+                    if let Some(uid) = p.uid {
+                        if p.owner.is_none() {
+                            p.owner = ssh.remote_owner_name(uid).await
+                        }
+                    }
+                    if let Some(gid) = p.gid {
+                        if p.group.is_none() {
+                            p.group = ssh.remote_group_name(gid).await
+                        }
+                    }
+                    Ok(Msg::Inspect(id, e, p))
+                }
+            }
+            .await;
+            let _ = tx.try_send(r.unwrap_or_else(|e| Msg::Error(e.to_string())));
+        })
+    }
+    pub(super) fn open_entry(&mut self, id: Id, e: RemoteEntry) {
+        if e.kind == RemoteEntryKind::Directory {
+            self.browse(id, e.path)
+        } else {
+            self.job(id, Job::Open(e.path, false))
+        }
+    }
+    pub(super) fn upload(&mut self, paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.current() else { return };
+        if t.path.is_empty() || paths.is_empty() {
+            return;
+        }
+        let items: Vec<_> = paths
+            .iter()
+            .filter_map(|p| {
+                let name = p.file_name()?.to_str()?;
+                Some(UploadItem {
+                    local_path: p.to_str()?.into(),
+                    remote_path: sftp::remote_join(&t.path, name),
+                    overwrite: false,
+                })
+            })
+            .collect();
+        if items.len() != paths.len() {
+            self.error("文件路径无效");
+            return;
+        }
+        self.transfer(t.id, Job::Upload(items), w, cx)
+    }
+    fn transfer(&mut self, id: Id, mut op: Job, w: &mut Window, cx: &mut Context<Self>) {
+        if id != self.active || self.modal.is_some() {
+            return;
+        }
+        let Some(t) = self.get(id) else { return };
+        let mut conflicts = vec![];
+        match &mut op {
+            Job::Upload(items) => {
+                for i in items {
+                    if t.files.iter().any(|e| e.path == i.remote_path) {
+                        i.overwrite = true;
+                        conflicts.push(i.remote_path.clone())
+                    }
+                }
+            }
+            Job::Download(d) if std::path::Path::new(&d.local_path).exists() => {
+                d.overwrite = true;
+                conflicts.push(d.local_path.clone())
+            }
+            _ => (),
+        }
+        if conflicts.is_empty() {
+            self.job(id, op)
+        } else {
+            self.show(
+                Modal::Confirm(
+                    id,
+                    op,
+                    format!("以下目标已存在，是否覆盖？\n{}", conflicts.join("\n")),
+                ),
+                w,
+                cx,
+            )
+        }
+    }
+    pub(super) fn download(&mut self, id: Id, e: RemoteEntry) {
+        let tx = self.tx.clone();
+        self.state.run(async move {
+            let dialog = rfd::AsyncFileDialog::new();
+            let path = if e.kind == RemoteEntryKind::Directory {
+                if !prefs::valid_name(&e.name) || e.name.contains(['\\', ':']) {
+                    return;
+                }
+                dialog.pick_folder().await.map(|h| h.path().join(&e.name))
+            } else {
+                dialog
+                    .set_file_name(&e.name)
+                    .save_file()
+                    .await
+                    .map(|f| f.path().to_owned())
+            };
+            if let Some(dest) = path {
+                let _ = tx.try_send(Msg::Transfer(
+                    id,
+                    Job::Download(DownloadItem {
+                        remote_path: e.path,
+                        local_path: dest.to_string_lossy().into_owned(),
+                        overwrite: false,
+                    }),
+                ));
+            }
+        })
+    }
+    pub(super) fn send(&mut self, s: &str) {
+        if let Some(term) = self.terminal() {
+            term.input(s)
+        }
+    }
+    pub(super) fn paste(&mut self, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.terminal() {
+            if !t.paste(&text) {
+                self.show(Modal::Paste(self.active), w, cx)
+            }
+        }
+    }
+    pub(super) fn receive(&mut self, m: Msg, w: &mut Window, cx: &mut Context<Self>) {
+        match m {
+            Msg::Ssh(id, event) => {
+                let Some(t) = self.sessions.iter_mut().find(|t| t.id == id) else {
+                    return;
+                };
+                match event {
+                    SessionEvent::Output { data } => {
+                        let (path, clip) = t.term.write(&data, &self.prefs, self.p);
+                        let completed = t.term.completed.take();
+                        if let Some(text) = clip {
+                            if id == self.active {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text))
+                            }
+                        }
+                        if let Some(path) = path {
+                            // Explicit OSC 7 reports supersede any in-flight shell guesses.
+                            t.shell_seq += 1;
+                            t.pending_cwd = None;
+                            if t.cwd != path {
+                                t.previous = std::mem::replace(&mut t.cwd, path.clone());
+                                if self.prefs.follow {
+                                    self.browse(id, path)
+                                }
+                            }
+                        } else if let Some(path) = completed.as_deref().and_then(|command| {
+                            prefs::follow(
+                                command,
+                                t.pending_cwd.as_deref().unwrap_or(&t.cwd),
+                                &t.home,
+                                &t.previous,
+                            )
+                        }) {
+                            // A submitted cd can fail. Confirm the target before changing
+                            // either cwd or OLDPWD, even with sidebar following disabled.
+                            t.shell_seq += 1;
+                            let (change, listing) = (t.shell_seq, t.seq);
+                            t.pending_cwd = Some(path.clone());
+                            let st = self.state.clone();
+                            let out = self.tx.clone();
+                            self.state.run(async move {
+                                let resolved = async {
+                                    let ssh = st.sessions.get(&id.to_string()).await.ok()?;
+                                    let dest = ssh.sftp.canonicalize(&path).await.ok()?;
+                                    ssh.sftp
+                                        .metadata(&dest)
+                                        .await
+                                        .ok()?
+                                        .is_dir()
+                                        .then(|| dest.to_string())
+                                }
+                                .await;
+                                let _ = out.try_send(Msg::ShellPath(id, change, listing, resolved));
+                            });
+                        }
+                        if let Some(command) = completed {
+                            self.prefs.record(command);
+                            self.store();
+                        }
+                    }
+                    SessionEvent::Stage { stage } => {
+                        t.stage = match stage {
+                            ConnectionStage::TransportConnected => 1,
+                            ConnectionStage::HostKeyVerified => 2,
+                            ConnectionStage::AuthenticationStarted => 2,
+                            ConnectionStage::AuthenticationCompleted => 3,
+                            ConnectionStage::SessionReady => 4,
+                        }
+                    }
+                    SessionEvent::Exit { code } => {
+                        self.receive(Msg::Failed(id, format!("会话已退出，退出码 {code}")), w, cx)
+                    }
+                    SessionEvent::Error { message } => {
+                        self.receive(Msg::Failed(id, message), w, cx)
+                    }
+                }
+            }
+            Msg::Trust(id, h, changed) => {
+                if let Some(t) = self.tab(id) {
+                    t.trust = Some((h.clone(), changed));
+                    if self.active == id && self.modal.is_none() {
+                        self.show(Modal::Host(id, h, changed), w, cx)
+                    }
+                }
+            }
+            Msg::Failed(id, err) => {
+                if let Some(t) = self.tab(id) {
+                    t.term.writer = None;
+                    t.term.online = false;
+                    t.pending_cwd = None;
+                    t.secret = None;
+                    t.failed = Some(err);
+                    t.pending = None;
+                }
+            }
+            Msg::Connected(id, input) => {
+                if let Some(t) = self.tab(id) {
+                    if t.failed.is_some() {
+                        return;
+                    }
+                    t.secret = None;
+                    t.stage = 4;
+                    t.term.writer = Some(input);
+                    t.term.online = true;
+                    t.term.resized();
+                    t.since = Instant::now();
+                    let host = t.host();
+                    let path = if !t.cwd.is_empty() && self.prefs.follow {
+                        self.get(id).unwrap().cwd.clone()
+                    } else {
+                        ".".into()
+                    };
+                    self.browse(id, path);
+                    self.note(format!("已连接 {host}"))
+                }
+            }
+            Msg::ShellPath(id, change, listing, resolved) => {
+                let follow = self.prefs.follow;
+                let Some(t) = self.tab(id) else { return };
+                if change != t.shell_seq || !t.term.online {
+                    return;
+                }
+                t.pending_cwd = None;
+                if let Some(path) = resolved {
+                    if t.cwd != path {
+                        t.previous = std::mem::replace(&mut t.cwd, path.clone());
+                    }
+                    if follow && listing == t.seq {
+                        self.browse(id, path)
+                    }
+                }
+            }
+            Msg::List(id, seq, r) => {
+                if let Some(t) = self.tab(id) {
+                    if t.seq != seq {
+                        return;
+                    }
+                    t.loading = false;
+                    match r {
+                        Ok((p, files)) => {
+                            if t.home.is_empty() {
+                                t.home = p.clone();
+                                if t.cwd.is_empty() {
+                                    t.cwd = p.clone()
+                                }
+                            }
+                            t.selected = if p != t.path {
+                                t.scroll = UniformListScrollHandle::new();
+                                None
+                            } else {
+                                t.selected
+                                    .and_then(|i| t.files.get(i))
+                                    .and_then(|old| files.iter().position(|e| e.path == old.path))
+                            };
+                            t.path = p;
+                            t.files = files;
+                        }
+                        Err(e) => t.fs_error = Some(e),
+                    }
+                    if std::mem::take(&mut t.refresh_after_list) && t.fs_error.is_none() {
+                        self.refresh_files(id);
+                    }
+                }
+            }
+            Msg::Saved(r) => {
+                self.saving = false;
+                match r {
+                    Ok((list, c)) => {
+                        self.connections = list;
+                        self.dismiss(w, cx);
+                        if let Some((c, secret)) = c {
+                            self.start(c, secret, None, None, w, cx)
+                        } else {
+                            self.note("连接库已更新")
+                        }
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+            Msg::Reveal(id, form, key, r) => {
+                if self.form_no == form
+                    && self.key == key
+                    && !self.saving
+                    && !self.revealed
+                    && self.text(4, cx).is_empty()
+                    && matches!(&self.modal,Some(Modal::Form(Some(c))) if *c==id)
+                {
+                    match r {
+                        Ok((secret, note)) => {
+                            self.revealed = true;
+                            self.fields[4].update(cx, |f, c| {
+                                f.masked = false;
+                                f.set(&secret, c)
+                            });
+                            if let Some(s) = note {
+                                self.form_error = s
+                            }
+                        }
+                        Err(e) => self.error(e),
+                    }
+                }
+            }
+            Msg::PickKey(seq, path) => {
+                if self.form_no == seq && matches!(self.modal, Some(Modal::Form(_))) {
+                    self.fields[5].update(cx, |f, c| f.set(&path, c))
+                }
+            }
+            Msg::Edits(id, edits) => {
+                if let Some(t) = self.tab(id) {
+                    t.edits = edits
+                }
+            }
+            Msg::Progress(id, status, percent) => {
+                if let Some(job) = self.tab(id).and_then(|t| t.job.as_mut()) {
+                    if matches!(job.op, Job::Drag(..)) && job.flow.is_none() {
+                        job.flow = Some((motion::Flow::Download, Instant::now()));
+                    }
+                    job.status = status;
+                    job.percent = percent
+                }
+            }
+            Msg::Done(id, r) => {
+                if let Some(t) = self.tab(id) {
+                    let refresh = t.job.take().is_some_and(|job| {
+                        !matches!(
+                            job.op,
+                            Job::Download(_) | Job::Open(..) | Job::Drag(..) | Job::Discard(_)
+                        )
+                    });
+                    let host = t.c.name.clone();
+                    if refresh {
+                        if t.loading {
+                            t.refresh_after_list = true;
+                        } else {
+                            self.refresh_files(id);
+                        }
+                    }
+                    let scoped = |msg: String| {
+                        if id != self.active && !msg.is_empty() {
+                            format!("{host} · {msg}")
+                        } else {
+                            msg
+                        }
+                    };
+                    match r {
+                        Ok(s) => self.note(scoped(s)),
+                        Err(e) => self.toast = Some((scoped(e), Instant::now(), true)),
+                    }
+                }
+            }
+            Msg::Transfer(id, job) => self.transfer(id, job, w, cx),
+            Msg::Inspect(id, e, p) => {
+                if self.active == id && self.modal.is_none() {
+                    let body=format!("{}\n大小    {} 字节\n修改    {}\n访问    {}\n所有者    {} ({})    ·    组    {} ({})\n权限    {}",e.path,p.size.unwrap_or_default(),remote_time(p.modified_at.as_deref(), "%Y-%m-%d %H:%M:%S"),remote_time(p.accessed_at.as_deref(), "%Y-%m-%d %H:%M:%S"),p.owner.unwrap_or_default(),p.uid.unwrap_or_default(),p.group.unwrap_or_default(),p.gid.unwrap_or_default(),p.permissions.unwrap_or_default());
+                    self.show(Modal::Properties(id, e.path, body, p.mode), w, cx)
+                }
+            }
+            Msg::ConfirmDelete(id, e, f, d) => {
+                if self.active == id && self.modal.is_none() {
+                    let hint = if self.prefs.undo == 0 {
+                        "确认后立刻删除，无法撤销".to_owned()
+                    } else {
+                        format!("确认后 {} 秒内可以撤销", self.prefs.undo)
+                    };
+                    let msg = format!("删除 {}？\n共 {f} 个文件、{d} 个目录。{hint}。", e.path);
+                    self.show(Modal::Confirm(id, Job::Delete(e.path, f + d), msg), w, cx)
+                }
+            }
+            Msg::Error(s) => self.error(s),
+            Msg::Tick => {
+                if self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|(_, t, err)| !err && t.elapsed().as_millis() > 3200)
+                {
+                    self.toast = None
+                }
+                let mut due = vec![];
+                for t in &mut self.sessions {
+                    if t.term
+                        .jump
+                        .is_some_and(|(_, time)| time.elapsed().as_millis() > 1400)
+                    {
+                        t.term.jump = None;
+                    }
+                    if t.pending
+                        .as_ref()
+                        .is_some_and(|(_, deadline, _)| Instant::now() >= *deadline)
+                    {
+                        due.push((t.id, t.pending.take().unwrap().0))
+                    }
+                }
+                for (id, j) in due {
+                    self.job(id, j)
+                }
+                self.refresh = (self.refresh + 1) % 4;
+                if self.refresh == 0 && self.current().is_some_and(|s| s.term.online) {
+                    let id = self.active;
+                    let st = self.state.clone();
+                    let tx = self.tx.clone();
+                    self.state.run(async move {
+                        if let Ok(edits) =
+                            crate::local_edits::list_local_edits(&st, id.to_string()).await
+                        {
+                            let _ = tx.try_send(Msg::Edits(id, edits));
+                        }
+                    })
+                }
+            }
+        }
+    }
+}

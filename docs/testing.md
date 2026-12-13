@@ -1,0 +1,44 @@
+# 测试 Rusth
+
+在 Windows x64 上准备[开发环境](../CONTRIBUTING.md)。普通测试和本机联调均使用临时数据。请勿把测试目录、日志或未脱敏截图放进仓库。
+
+## 常规检查
+
+```powershell
+cargo fmt --all --check
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+```
+
+常规测试包括连接库、指纹核对、凭据保护、本地 SSH/SFTP 往返、终端和文件操作。原生桌面测试默认跳过。有交互式 Windows 桌面时，可单独运行隔离桌面上的三项测试。以下命令排除了会向真实桌面复制文件的用例。
+
+```powershell
+cargo test --locked --package rusth --bin rusth -- --ignored --skip live_desktop_stays_responsive_during_source_download --test-threads=1
+```
+
+## 窗口回归
+
+```powershell
+pwsh -NoProfile -File tools/smoke.ps1
+```
+
+脚本在 `target/smoke-*` 下生成独立配置、测试文件和 GPUI 实际渲染的截图。模拟服务仅监听 `127.0.0.1`，会接受测试密码和任意公钥，仅供本机测试。检查覆盖连接、菜单、行内重命名、删除撤销、主题和多标签切换。
+
+## WSL 2 与 OpenSSH
+
+需要 Windows OpenSSH 客户端、Python 3.10+ 和 WSL 2。脚本默认使用 `Ubuntu`。在专用的 Ubuntu 测试发行版中安装 `openssh-server`、`openssh-sftp-server`、`python3`、`vim`、`tmux`、`htop` 和 `procps`。动画采样还需要 `pv`。
+
+```powershell
+# 仅检查临时服务和回环连接
+python -X utf8 tools/wsl-test.py --probe
+# 测试 GPUI 客户端、真实 SSH 与 SFTP，并采样传输动画
+python -X utf8 tools/wsl-test.py --distro Ubuntu --motion
+# 恢复不带 smoke 功能的常规调试程序
+cargo build --locked
+```
+
+`tools/wsl-server.py` 以 WSL root 权限启动独立 sshd，绑定回环地址的随机端口，创建临时非特权用户和一次性密钥。脚本结束时清理账号、临时家目录、密钥和监听。Windows 侧的隔离配置、往返样本、日志与截图保留在 `target/wsl-*`。脚本不改系统 sshd 配置。
+
+`--motion` 只给测试服务的 SFTP 管道限速。测试读取脊线像素来验证移动、拖尾和减少动画时的静止状态。GPUI 采样不衡量显示器帧率。额外的 pi 离线输入用例可传 `--pi-cli` 与 `--node`，分别指向本地的 pi CLI bundle 和 Linux x64 Node 可执行文件。二者均使用 Windows 路径。
+
+窗口回归和 WSL 驱动共用调试程序，请顺序运行。Windows Hello、输入法候选窗、多种 DPI 和真实资源管理器拖放需要另行手动验证。

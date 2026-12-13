@@ -1,0 +1,76 @@
+[workspace]
+members = ["crates/rusth-core"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/jyungit/Rusth"
+
+[workspace.dependencies]
+rusth-core = { path = "crates/rusth-core" }
+russh-sftp = "=4.0.0"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
+
+[package]
+name = "rusth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "A native Windows SSH terminal and SFTP client built with Rust and GPUI"
+readme = "README.md"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+alacritty_terminal = "=0.26.0"
+raw-window-handle = "0.6"
+rusth-core.workspace = true
+russh-sftp.workspace = true
+anyhow = "1"
+async-channel = "2"
+base64 = "0.22"
+dirs = "6"
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+rfd = {version = "0.17", default-features = false}
+unicode-segmentation = "1"
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem",
+    "Win32_System_Com", "Win32_System_Com_Urlmon", "Win32_System_DataExchange",
+    "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Threading",
+    "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
+    # Windows Hello 确认身份（UserConsentVerifier）
+    "Security_Credentials_UI", "Win32_System_LibraryLoader", "Win32_System_SystemInformation",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_System_StationsAndDesktops", "Win32_Security", "Win32_System_Variant", "Win32_UI_Accessibility"] }
+
+[patch.crates-io]
+# 0.3.0: strip_prefix equivalent for Rust 1.99 stable.
+gpui-macros = { path = "vendor/gpui-macros" }
+gpui = { path = "vendor/gpui" }
+
+[features]
+smoke = ["gpui/test-support", "gpui_platform/test-support"]
+
+[build-dependencies]
+embed-resource = "3"

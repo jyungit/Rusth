@@ -1,0 +1,792 @@
+use super::*;
+pub(super) fn row() -> Div {
+    div().flex().items_center()
+}
+pub(super) fn col() -> Div {
+    div().flex().flex_col()
+}
+pub(super) fn label(s: impl Into<SharedString>, sz: f32, c: u32) -> Div {
+    div().text_size(px(sz)).text_color(rgb(c)).child(s.into())
+}
+pub(super) fn ico(name: &str, n: f32, c: u32) -> Svg {
+    svg()
+        .data(icon(name))
+        .size(px(n))
+        .flex_shrink_0()
+        .text_color(rgb(c))
+}
+pub(super) fn dot(c: u32) -> Div {
+    div().size(px(7.)).rounded_full().bg(rgb(c)).flex_shrink_0()
+}
+pub(super) fn spacer() -> Div {
+    div().flex_1().min_w_0()
+}
+pub(super) fn action(
+    cx: &Context<Rusth>,
+    id: impl Into<ElementId>,
+    f: impl Fn(&mut Rusth, &mut Window, &mut Context<Rusth>) + 'static,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .cursor_pointer()
+        .on_click(cx.listener(move |a, e: &ClickEvent, w, c| {
+            c.stop_propagation();
+            if e.click_count() == 1 {
+                f(a, w, c);
+                c.notify()
+            }
+        }))
+}
+impl Rusth {
+    pub(super) fn btn(
+        &self,
+        cx: &Context<Self>,
+        title: &'static str,
+        primary: bool,
+        f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        action(cx, title, f)
+            .aria_label(title)
+            .h(px(30.))
+            .px(px(12.))
+            .gap(px(6.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(rgb(if primary { p.accent } else { p.line }))
+            .bg(rgb(if primary { p.accent } else { p.raised }))
+            .text_color(rgb(if primary { p.ink } else { p.text }))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(13.))
+            .justify_center()
+            .hover(move |s| {
+                if matches!(
+                    title,
+                    "删除" | "确认删除" | "断开连接" | "退出" | "关闭会话"
+                ) {
+                    return s.opacity(0.9);
+                }
+                s.bg(rgb(if primary {
+                    if p.dark {
+                        0x5dddb5
+                    } else {
+                        0x096d52
+                    }
+                } else {
+                    p.hover
+                }))
+            })
+            .child(title)
+    }
+    pub(super) fn ib(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        svg: &'static str,
+        active: bool,
+        f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        action(cx, id, f)
+            .aria_label(id)
+            .size(px(28.))
+            .rounded(px(6.))
+            .justify_center()
+            .flex_shrink_0()
+            .when(active, |b| b.bg(rgb(p.soft)))
+            .hover(move |s| s.bg(rgb(if id == "关闭窗口" { p.bad } else { p.hover })))
+            .child(ico(svg, 15., if active { p.accent } else { p.dim }))
+            .on_hover(cx.listener(move |a, yes: &bool, _, c| {
+                a.tip = if *yes { Some(id.into()) } else { None };
+                c.notify()
+            }))
+    }
+    pub(super) fn field_box(&self, f: &Field, w: &Window, cx: &App) -> Div {
+        let p = self.p;
+        let focus = f.read(cx).focus_handle.is_focused(w);
+        row()
+            .min_w_0()
+            .flex_1()
+            .h(px(32.))
+            .rounded(px(6.))
+            .bg(rgb(p.raised))
+            .border_1()
+            .border_color(rgb(if focus { p.accent } else { p.line }))
+            .px(px(4.))
+            .overflow_hidden()
+            .child(f.clone())
+    }
+    fn form_field(&self, i: usize, title: &'static str, w: &Window, cx: &App) -> Div {
+        col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(4.))
+            .child(label(title, 12., self.p.dim))
+            .child(row().child(self.field_box(&self.fields[i], w, cx)))
+    }
+    pub(super) fn option(
+        &self,
+        cx: &Context<Self>,
+        text: &'static str,
+        on: bool,
+        func: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        action(cx, text, func)
+            .h(px(27.))
+            .justify_center()
+            .px(px(10.))
+            .rounded(px(5.))
+            .text_size(px(12.))
+            .text_color(rgb(if on { p.accent } else { p.dim }))
+            .when(on, |v| {
+                v.bg(rgb(if p.dark { p.hover } else { p.surface }))
+                    .shadow_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .hover(move |s| s.text_color(rgb(p.accent)))
+            .child(text)
+    }
+    pub(super) fn overlay(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let m = self.modal.as_ref().unwrap();
+        let mut body = col().gap(px(14.)).text_color(rgb(p.dim));
+        let mut ok = "确认";
+        let mut danger = false;
+        let mut wide = false;
+        let title = match m {
+            Modal::Form(id) => {
+                wide = true;
+                ok = "保存";
+                body = body.child(self.form_field(0, "名称", w, cx)).child(
+                    row()
+                        .gap(px(12.))
+                        .child(self.form_field(1, "主机", w, cx))
+                        .child(div().w(px(84.)).child(self.form_field(2, "端口", w, cx))),
+                );
+                let mut cards = row().gap(px(10.));
+                for (key, title, hint, ic) in [
+                    (false, "密码", "使用登录密码", "lock-keyhole"),
+                    (true, "OpenSSH 私钥", "从本地读取私钥文件", "key-round"),
+                ] {
+                    let active = self.key == key;
+                    cards = cards.child(
+                        action(cx, title, move |a, _, c| {
+                            if a.key != key {
+                                a.key = key;
+                                a.revealed = false;
+                                a.fields[4].update(c, |f, c| {
+                                    f.masked = true;
+                                    f.set("", c)
+                                })
+                            }
+                        })
+                        .flex_1()
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .h(px(62.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(if active { p.accent } else { p.line }))
+                        .bg(rgb(if active { p.soft } else { p.raised }))
+                        .child(ico(ic, 17., if active { p.accent } else { p.dim }))
+                        .child(
+                            col()
+                                .child(label(title, 13., p.text).font_weight(FontWeight::SEMIBOLD))
+                                .child(label(hint, 12., p.dim)),
+                        ),
+                    )
+                }
+                body = body.child(cards);
+                if self.key {
+                    body = body.child(
+                        row()
+                            .items_end()
+                            .gap(px(6.))
+                            .child(self.form_field(5, "私钥文件", w, cx))
+                            .child(self.ib(cx, "选择私钥", "folder-open", false, |a, _, _| {
+                                let tx = a.tx.clone();
+                                let n = a.form_no;
+                                a.state.run(async move {
+                                    if let Some(h) = rfd::AsyncFileDialog::new().pick_file().await {
+                                        let _ = tx.try_send(Msg::PickKey(
+                                            n,
+                                            h.path().to_string_lossy().into_owned(),
+                                        ));
+                                    }
+                                })
+                            })),
+                    )
+                }
+                let existing = id.clone();
+                let saved = id.as_ref().is_some_and(|id| {
+                    self.connections.iter().any(|c| {
+                        c.id == *id
+                            && c.has_saved_secret
+                            && (c.auth_method == AuthMethod::PrivateKey) == self.key
+                    })
+                });
+                body = body
+                    .child(
+                        row()
+                            .gap(px(12.))
+                            .items_end()
+                            .child(self.form_field(3, "用户名", w, cx))
+                            .child(self.form_field(
+                                4,
+                                if self.key { "私钥口令" } else { "密码" },
+                                w,
+                                cx,
+                            ))
+                            .child(self.ib(
+                                cx,
+                                "显示或隐藏凭据",
+                                if self.fields[4].read(cx).masked {
+                                    "eye"
+                                } else {
+                                    "eye-off"
+                                },
+                                false,
+                                move |a, _, c| {
+                                    if saved && !a.revealed && a.text(4, c).is_empty() {
+                                        if let Some(id) = existing.clone() {
+                                            let form = a.form_no;
+                                            let key = a.key;
+                                            let st = a.state.clone();
+                                            let tx = a.tx.clone();
+                                            a.state.run(async move {
+                                                let result = st.reveal(&id).await;
+                                                let _ =
+                                                    tx.try_send(Msg::Reveal(id, form, key, result));
+                                            });
+                                            return;
+                                        }
+                                    }
+                                    a.fields[4].update(c, |f, c| {
+                                        f.masked = !f.masked;
+                                        c.notify()
+                                    })
+                                },
+                            )),
+                    )
+                    .child(
+                        action(cx, "save-secret", |a, _, _| {
+                            a.save = !a.save;
+                            a.checked = false;
+                            a.form_error.clear()
+                        })
+                        .gap(px(10.))
+                        .p(px(12.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .child(self.check(self.save))
+                        .child(
+                            col().child(label("保存凭据", 13., p.text)).child(label(
+                                "使用当前 Windows 用户的 DPAPI 加密，私钥文件不会被复制。",
+                                12.,
+                                p.dim,
+                            )),
+                        ),
+                    );
+                if id.is_some() {
+                    "编辑连接"
+                } else {
+                    "新建连接"
+                }
+            }
+            Modal::Password(c, _) => {
+                ok = "连接";
+                body = body
+                    .child(format!("{}@{}:{}", c.username, c.host, c.port))
+                    .child(self.form_field(
+                        0,
+                        if c.auth_method == AuthMethod::Password {
+                            "密码"
+                        } else {
+                            "私钥口令"
+                        },
+                        w,
+                        cx,
+                    ));
+                "输入本次连接的凭据"
+            }
+            Modal::Host(_, h, changed) => {
+                ok = "信任并连接";
+                body = body.child(format!("{}:{}   ·   {}", h.host, h.port, h.algorithm));
+                if let Some(old) = &h.old_fingerprint {
+                    body = body.child(label(format!("原指纹  {old}"), 12., p.bad))
+                }
+                let fp = h.fingerprint.clone();
+                body = body
+                    .child(
+                        action(cx, "fp", move |_, _, c| {
+                            c.write_to_clipboard(ClipboardItem::new_string(fp.clone()))
+                        })
+                        .p(px(10.))
+                        .bg(rgb(p.raised))
+                        .rounded(px(6.))
+                        .gap(px(6.))
+                        .child(label(h.fingerprint.clone(), 12., p.text).font_family("Consolas"))
+                        .child(ico("copy", 14., p.dim)),
+                    )
+                    .child("请通过可信渠道与服务器管理员核对指纹。确认后将保存到本机。");
+                if *changed {
+                    body = body.child(self.form_field(0, "完整的新指纹", w, cx)).child(
+                        action(cx, "verify", |a, _, _| a.checked = !a.checked)
+                            .gap(px(8.))
+                            .child(self.check(self.checked))
+                            .child("我已核对并确认主机密钥变更"),
+                    );
+                    "主机密钥发生变化"
+                } else {
+                    "首次连接，请核对主机指纹"
+                }
+            }
+            Modal::Remove(c) => {
+                danger = true;
+                ok = "删除";
+                body = body.child(format!("将从连接库移除「{}」及其已保存的凭据。", c.name));
+                "删除连接"
+            }
+            Modal::Close(_) => {
+                body = body.child("SSH 会话将断开，未完成的传输可能中止，待删除操作将取消。");
+                ok = "断开并关闭";
+                "关闭标签页"
+            }
+            Modal::Quit => {
+                body = body.child(format!(
+                    "退出后将断开 {} 个会话并取消未提交的操作。",
+                    self.sessions.len()
+                ));
+                ok = "退出";
+                "退出 Rusth"
+            }
+            Modal::Name(_, old) => {
+                body = body.child(self.form_field(0, "名称", w, cx));
+                if old.is_some() {
+                    "重命名"
+                } else {
+                    "新建文件夹"
+                }
+            }
+            Modal::Confirm(_, op, msg) => {
+                body = body.child(msg.clone());
+                danger = true;
+                match op {
+                    Job::Delete(..) => {
+                        ok = "删除";
+                        "删除远程项目"
+                    }
+                    Job::Discard(..) => {
+                        ok = "放弃";
+                        "放弃本地更改"
+                    }
+                    _ => {
+                        ok = "覆盖";
+                        "确认覆盖"
+                    }
+                }
+            }
+            Modal::Properties(_, _, desc, mode) => {
+                body = body.child(desc.clone());
+                if mode.is_some() {
+                    body = body.child(self.form_field(0, "权限（八进制）", w, cx));
+                    ok = "保存"
+                }
+                "属性"
+            }
+            Modal::Paste(id) => {
+                body = body
+                    .child("终端未开启括号粘贴。以下内容可能逐行执行，请先检查。")
+                    .child(
+                        label(
+                            self.get(*id)
+                                .and_then(|s| s.term.pasted.as_deref())
+                                .unwrap_or("")
+                                .chars()
+                                .take(1200)
+                                .collect::<String>(),
+                            12.,
+                            p.text,
+                        )
+                        .font_family("Consolas")
+                        .max_h(px(220.))
+                        .overflow_hidden(),
+                    );
+                ok = "继续粘贴";
+                "确认多行粘贴"
+            }
+            Modal::Snippet(_) => {
+                body = body.child(self.form_field(0, "命令", w, cx));
+                ok = "保存";
+                "常用命令"
+            }
+        };
+        let mut footer =
+            row()
+                .justify_end()
+                .gap(px(9.))
+                .child(self.btn(cx, "取消", false, Self::cancel_modal));
+        if wide {
+            footer = footer.child(self.btn(cx, "保存并连接", false, |a, w, c| {
+                a.confirm(true, w, c)
+            }))
+        }
+        footer = footer.child(
+            self.btn(
+                cx,
+                if self.saving { "保存中…" } else { ok },
+                true,
+                |a, w, c| a.confirm(false, w, c),
+            )
+            .when(danger, |b| {
+                b.bg(rgb(p.bad))
+                    .border_color(rgb(p.bad))
+                    .text_color(white())
+                    .active(move |s| s.opacity(0.85))
+            }),
+        );
+        row()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(if p.dark { 0x06090db5 } else { 0x131a2266 }))
+            .justify_center()
+            .child(
+                col()
+                    .w(px(if wide { 576. } else { 492. }))
+                    .max_h(w.viewport_size().height - px(32.))
+                    .p(px(22.))
+                    .gap(px(18.))
+                    .bg(rgb(p.surface))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .rounded(px(14.))
+                    .shadow_xl()
+                    .child(
+                        row()
+                            .child(label(title, 17., p.text).font_weight(FontWeight::SEMIBOLD))
+                            .child(spacer())
+                            .child(self.ib(cx, "关闭弹窗", "x", false, Self::cancel_modal)),
+                    )
+                    .child(body.id("modal-body").overflow_y_scroll().min_h_0())
+                    .when(!self.form_error.is_empty(), |b| {
+                        b.child(label(self.form_error.clone(), 12., p.bad))
+                    })
+                    .child(footer),
+            )
+    }
+    fn check(&self, yes: bool) -> Div {
+        let p = self.p;
+        row()
+            .size(px(16.))
+            .rounded(px(4.))
+            .justify_center()
+            .border_1()
+            .border_color(rgb(if yes { p.accent } else { p.edge }))
+            .when(yes, |d| d.bg(rgb(p.accent)).child(ico("check", 13., p.ink)))
+    }
+    pub(super) fn menu(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let (kind, pos) = self.popup.as_ref().unwrap();
+        let width = match kind {
+            Popup::Settings | Popup::Add => 304.,
+            Popup::Command(_) => 164.,
+            _ => 218.,
+        };
+        let mut menu = col()
+            .p(px(7.))
+            .gap(px(2.))
+            .w(px(width))
+            .bg(rgb(p.surface))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow_lg()
+            .occlude();
+        let id = self.active;
+        macro_rules! item {
+            ($name:expr,$icon:expr,$f:expr) => {{
+                let name = $name;
+                let f: Box<dyn Fn(&mut Rusth, &mut Window, &mut Context<Rusth>)> = Box::new($f);
+                menu = menu.child(
+                    action(cx, name.clone(), move |a, w, c| {
+                        a.popup = None;
+                        f(a, w, c)
+                    })
+                    .h(px(32.))
+                    .px(px(9.))
+                    .rounded(px(5.))
+                    .gap(px(9.))
+                    .hover(move |s| s.bg(rgb(p.hover)))
+                    .child(ico($icon, 14., p.dim))
+                    .child(label(name, 13., p.text).truncate()),
+                );
+            }};
+        }
+        match kind.clone() {
+            Popup::Settings => {
+                menu = menu.child(label("外观", 12., p.quiet).px(px(8.)).py(px(5.)));
+                for (i, title, options, selected) in [
+                    (0, "主题", ["系统", "深色", "浅色"], self.prefs.theme),
+                    (
+                        1,
+                        "命令分隔线",
+                        ["关闭", "渐淡", "实线"],
+                        self.prefs.divider,
+                    ),
+                    (2, "光标样式", ["方块", "竖线", "下划线"], self.prefs.cursor),
+                ] {
+                    let mut opts = row().bg(rgb(p.raised)).p(px(2.)).rounded(px(7.));
+                    for (j, name) in options.into_iter().enumerate() {
+                        opts = opts.child(self.option(cx, name, j == selected, move |a, _, _| {
+                            match i {
+                                0 => a.prefs.theme = j,
+                                1 => a.prefs.divider = j,
+                                _ => a.prefs.cursor = j,
+                            }
+                            a.store()
+                        }))
+                    }
+                    menu = menu.child(row().p(px(6.)).justify_between().child(title).child(opts))
+                }
+                menu = menu.child(
+                    row()
+                        .p(px(6.))
+                        .gap(px(7.))
+                        .child("删除撤销")
+                        .child(spacer())
+                        .child(self.ib(cx, "缩短撤销时间", "minus", false, |a, _, _| {
+                            a.prefs.undo = a.prefs.undo.saturating_sub(1);
+                            a.store()
+                        }))
+                        .child(if self.prefs.undo == 0 {
+                            "不撤销".to_string()
+                        } else {
+                            format!("{} 秒", self.prefs.undo)
+                        })
+                        .child(self.ib(cx, "延长撤销时间", "plus", false, |a, _, _| {
+                            a.prefs.undo = (a.prefs.undo + 1).min(10);
+                            a.store()
+                        })),
+                );
+                if self.current().is_some() {
+                    item!("断开当前会话", "plug", move |a, w, c| a
+                        .request_close(id, w, c))
+                }
+            }
+            Popup::Add => {
+                item!("新建连接", "plus", |a, w, c| a.show(
+                    Modal::Form(None),
+                    w,
+                    c
+                ));
+                item!("打开连接库", "layout-grid", |a, w, c| a
+                    .select(0, w, c));
+                for host in &self.connections {
+                    let h = host.clone();
+                    item!(
+                        format!("{} · {}", h.name, h.host),
+                        "server",
+                        move |a, w, c| a.start(h.clone(), None, None, None, w, c)
+                    )
+                }
+            }
+            Popup::Card(h) => {
+                let host = h.clone();
+                item!("连接", "terminal", move |a, w, c| a.start(
+                    host.clone(),
+                    None,
+                    None,
+                    None,
+                    w,
+                    c
+                ));
+                let key = h.id.clone();
+                item!("编辑…", "pencil", move |a, w, c| a.show(
+                    Modal::Form(Some(key.clone())),
+                    w,
+                    c
+                ));
+                let cmd = ssh_command(&h);
+                item!("复制 SSH 命令", "copy", move |a, _, c| a
+                    .copy(cmd.clone(), c));
+                let addr = format!("{}@{}:{}", h.username, h.host, h.port);
+                item!("复制主机地址", "server", move |a, _, c| a
+                    .copy(addr.clone(), c));
+                item!("删除连接", "trash-2", move |a, w, c| a.show(
+                    Modal::Remove(h.clone()),
+                    w,
+                    c
+                ))
+            }
+            Popup::Tab(n) => {
+                if let Some(t) = self.get(n) {
+                    let h = t.c.clone();
+                    item!("再开一个终端", "plus", move |a, w, c| a.start(
+                        h.clone(),
+                        None,
+                        None,
+                        None,
+                        w,
+                        c
+                    ));
+                    item!("关闭标签页", "x", move |a, w, c| a
+                        .request_close(n, w, c));
+                }
+            }
+            Popup::Terminal => {
+                item!("复制选区    Ctrl+Shift+C", "copy", |a, _, c| a
+                    .copy_selection(c));
+                item!("粘贴    Ctrl+Shift+V", "clipboard", |a, w, c| a
+                    .clip(w, c));
+                item!("全选", "files", |a, _, _| if let Some(t) = a.terminal() {
+                    t.select_all()
+                });
+                item!("中断    Ctrl+C", "plug", |a, _, _| a.send("\x03"));
+                item!("清屏", "trash-2", |a, _, _| a.clear())
+            }
+            Popup::Command(command) => {
+                // Another session can move a history entry while its menu is open.
+                let pinned = self
+                    .prefs
+                    .history
+                    .iter()
+                    .any(|e| e.command == command && e.favorite);
+                let target = command.clone();
+                item!(
+                    if pinned { "取消置顶" } else { "置顶" },
+                    "pin",
+                    move |a, _, _| {
+                        if let Some(entry) =
+                            a.prefs.history.iter_mut().find(|e| e.command == target)
+                        {
+                            entry.favorite = !entry.favorite;
+                            a.store();
+                        }
+                    }
+                );
+                let copy = command.clone();
+                item!("复制命令", "copy", move |a, _, c| a
+                    .copy(copy.clone(), c));
+                let edit = command.clone();
+                item!("编辑命令…", "pencil", move |a, w, c| a.show(
+                    Modal::Snippet(Some(edit.clone())),
+                    w,
+                    c
+                ));
+                item!("从历史中移除", "trash-2", move |a, _, _| {
+                    a.prefs.history.retain(|entry| entry.command != command);
+                    a.store();
+                });
+            }
+            Popup::Files => {
+                item!("上传文件…", "upload", |a, w, c| a.pick(false, w, c));
+                item!("上传文件夹…", "folder-open", |a, w, c| a
+                    .pick(true, w, c));
+                item!("新建文件夹    F7", "folder-plus", move |a, w, c| a
+                    .show(Modal::Name(id, None), w, c));
+                item!("打开上一级", "arrow-up", |a, _, _| a.up());
+                item!(
+                    "复制当前路径",
+                    "copy",
+                    |a, _, c| if let Some(t) = a.current() {
+                        a.copy(t.path.clone(), c)
+                    }
+                );
+                item!(
+                    "跟随终端目录",
+                    if self.prefs.follow { "check" } else { "folder" },
+                    |a, _, _| {
+                        a.prefs.follow = !a.prefs.follow;
+                        a.store();
+                        if a.prefs.follow {
+                            if let Some(t) = a.current() {
+                                a.browse(t.id, t.cwd.clone())
+                            }
+                        }
+                    }
+                )
+            }
+            Popup::Entry(e) => {
+                let f = e.clone();
+                item!("打开", "folder-open", move |a, _, _| a
+                    .open_entry(id, f.clone()));
+                if e.kind != RemoteEntryKind::Directory {
+                    let path = e.path.clone();
+                    item!("打开方式…", "external-link", move |a, _, _| a
+                        .job(id, Job::Open(path.clone(), true)))
+                } else {
+                    let path = e.path.clone();
+                    item!("在终端打开", "terminal", move |a, w, c| a
+                        .open_cwd(&path, w, c))
+                }
+                let f = e.clone();
+                item!("下载…", "download", move |a, _, _| a
+                    .download(id, f.clone()));
+                let path = e.path.clone();
+                item!("复制路径", "copy", move |a, _, c| a
+                    .copy(path.clone(), c));
+                let path = e.path.clone();
+                item!("重命名    F2", "pencil", move |a, w, c| a.show(
+                    Modal::Name(id, Some(path.clone())),
+                    w,
+                    c
+                ));
+                let f = e.clone();
+                item!("属性", "settings-2", move |a, _, _| a.inspect(
+                    id,
+                    f.clone(),
+                    false
+                ));
+                item!("删除    Delete", "trash-2", move |a, _, _| a.inspect(
+                    id,
+                    e.clone(),
+                    true
+                ))
+            }
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|a, _, _, c| {
+                    a.popup = None;
+                    c.notify()
+                }),
+            )
+            .child(
+                anchored()
+                    .position(*pos)
+                    .snap_to_window_with_margin(px(10.))
+                    .child(
+                        menu.max_h(w.viewport_size().height - px(20.))
+                            .id("menu")
+                            .overflow_y_scroll()
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation()),
+                    ),
+            )
+    }
+}
+pub(super) fn ssh_command(c: &ConnectionInfo) -> String {
+    let quote = |v: &str| {
+        if v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.@:/".contains(c))
+        {
+            v.to_owned()
+        } else {
+            format!("'{}'", v.replace('\'', "'\\''"))
+        }
+    };
+    let mut s = "ssh".to_owned();
+    if c.port != 22 {
+        s += &format!(" -p {}", c.port)
+    }
+    if let Some(path) = &c.key_path {
+        s += &format!(" -i {}", quote(path))
+    }
+    format!("{s} -- {}", quote(&format!("{}@{}", c.username, c.host)))
+}

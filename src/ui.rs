@@ -1,0 +1,422 @@
+use crate::{
+    icons::icon,
+    input::TextInput,
+    local_edits::PendingLocalEdit,
+    prefs::{self, Prefs},
+    service::{AppState, Id, Job, Msg},
+    terminal::Terminal,
+};
+use async_channel::Sender;
+use gpui::{prelude::*, *};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use rusth_core::{
+    sftp, AuthMethod, ConnectionInfo, ConnectionInput, ConnectionStage, DownloadItem, HostKeyInfo,
+    RemoteEntry, RemoteEntryKind, SessionEvent, UploadItem,
+};
+use std::{
+    ops::Range,
+    path::PathBuf,
+    sync::{atomic::Ordering, Arc},
+    time::{Duration, Instant},
+};
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub dark: bool,
+    pub term: u32,
+    pub fg: u32,
+    pub divider: u32,
+    pub accent: u32,
+    bg: u32,
+    surface: u32,
+    raised: u32,
+    hover: u32,
+    line: u32,
+    edge: u32,
+    text: u32,
+    dim: u32,
+    quiet: u32,
+    bad: u32,
+    warn: u32,
+    info: u32,
+    soft: u32,
+    ink: u32,
+}
+impl Palette {
+    pub fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                dark,
+                term: 0x0a0f14,
+                fg: 0xc6d0dc,
+                divider: 0x202831,
+                accent: 0x3ed2a4,
+                bg: 0x0e1319,
+                surface: 0x141a22,
+                raised: 0x1a222c,
+                hover: 0x222b37,
+                line: 0x2a3441,
+                edge: 0x46525f,
+                text: 0xe6ebf2,
+                dim: 0xa7b4c4,
+                quiet: 0x7c8b9d,
+                bad: 0xf07183,
+                warn: 0xe9a63c,
+                info: 0x74a9f0,
+                soft: 0x19322f,
+                ink: 0x06231a,
+            }
+        } else {
+            Self {
+                dark,
+                term: 0xf8fafb,
+                fg: 0x1a2530,
+                divider: 0xdde2e8,
+                accent: 0x0b7c5c,
+                bg: 0xf5f6f8,
+                surface: 0xffffff,
+                raised: 0xeef1f5,
+                hover: 0xe3e8ef,
+                line: 0xdfe3e9,
+                edge: 0xa9b4c0,
+                text: 0x131a22,
+                dim: 0x4a5765,
+                quiet: 0x5f6c7b,
+                bad: 0xc2384c,
+                warn: 0x9e5f08,
+                info: 0x1f62be,
+                soft: 0xe3f2ed,
+                ink: 0xffffff,
+            }
+        }
+    }
+}
+struct RunningJob {
+    op: Job,
+    cancel: sftp::CancelFlag,
+    status: String,
+    percent: Option<u64>,
+    flow: Option<(motion::Flow, Instant)>,
+}
+struct Session {
+    id: Id,
+    c: ConnectionInfo,
+    secret: Option<String>,
+    term: Terminal,
+    stage: usize,
+    since: Instant,
+    reconnecting: bool,
+    failed: Option<String>,
+    trust: Option<(HostKeyInfo, bool)>,
+    cancel: sftp::CancelFlag,
+    home: String,
+    cwd: String,
+    previous: String,
+    path: String,
+    seq: u64,
+    shell_seq: u64,
+    pending_cwd: Option<String>,
+    files: Vec<RemoteEntry>,
+    selected: Option<usize>,
+    loading: bool,
+    refresh_after_list: bool,
+    fs_error: Option<String>,
+    edits: Vec<PendingLocalEdit>,
+    job: Option<RunningJob>,
+    pending: Option<(Job, Instant, String)>,
+    scroll: UniformListScrollHandle,
+}
+impl Session {
+    fn host(&self) -> String {
+        format!("{}@{}:{}", self.c.username, self.c.host, self.c.port)
+    }
+    fn locked(&self, path: &str) -> bool {
+        matches!(&self.pending,Some((Job::Delete(s,_),_,_)) if path==s||path.starts_with(&format!("{s}/")))
+    }
+    fn new(id: Id, c: ConnectionInfo, secret: Option<String>) -> Self {
+        Self {
+            id,
+            c,
+            secret,
+            term: Terminal::new(),
+            stage: 0,
+            since: Instant::now(),
+            reconnecting: false,
+            failed: None,
+            trust: None,
+            cancel: sftp::new_cancel_flag(),
+            home: String::new(),
+            cwd: String::new(),
+            previous: String::new(),
+            path: String::new(),
+            seq: 0,
+            shell_seq: 0,
+            pending_cwd: None,
+            files: vec![],
+            selected: None,
+            loading: false,
+            refresh_after_list: false,
+            fs_error: None,
+            edits: vec![],
+            job: None,
+            pending: None,
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        if let Some(job) = &self.job {
+            job.cancel.store(true, Ordering::Release)
+        }
+    }
+}
+#[derive(Clone)]
+enum Modal {
+    Form(Option<String>),
+    Password(ConnectionInfo, Option<Id>),
+    Host(Id, HostKeyInfo, bool),
+    Remove(ConnectionInfo),
+    Close(Id),
+    Quit,
+    Name(Id, Option<String>),
+    Confirm(Id, Job, String),
+    Properties(Id, String, String, Option<u32>),
+    Paste(Id),
+    Snippet(Option<String>),
+}
+#[derive(Clone)]
+enum Popup {
+    Settings,
+    Add,
+    Files,
+    Entry(RemoteEntry),
+    Command(String),
+    Card(ConnectionInfo),
+    Terminal,
+    Tab(Id),
+}
+type Field = Entity<TextInput>;
+pub struct Rusth {
+    state: Arc<AppState>,
+    tx: Sender<Msg>,
+    prefs: Prefs,
+    p: Palette,
+    focus: FocusHandle,
+    file_focus: FocusHandle,
+    tab_scroll: ScrollHandle,
+    connections: Vec<ConnectionInfo>,
+    sessions: Vec<Session>,
+    active: Id,
+    serial: Id,
+    modal: Option<Modal>,
+    popup: Option<(Popup, Point<Pixels>)>,
+    fields: Vec<Field>,
+    query: Field,
+    filter: Field,
+    path_input: Field,
+    editing_path: bool,
+    filter_open: bool,
+    fav_index: Option<usize>,
+    key: bool,
+    save: bool,
+    checked: bool,
+    revealed: bool,
+    form_no: u64,
+    form_error: String,
+    saving: bool,
+    toast: Option<(String, Instant, bool)>,
+    side_drag: bool,
+    file_drag: Option<(Point<Pixels>, RemoteEntry)>,
+    refresh: u8,
+    tip: Option<String>,
+}
+impl Rusth {
+    fn field(cx: &mut Context<Self>, text: &str, hint: &str, masked: bool) -> Field {
+        let f = cx.new(|c| TextInput::new(c, text, hint, masked));
+        cx.observe(&f, |_, _, cx| cx.notify()).detach();
+        f
+    }
+    fn text(&self, index: usize, cx: &App) -> String {
+        self.fields
+            .get(index)
+            .map(|f| f.read(cx).content.to_string())
+            .unwrap_or_default()
+    }
+    pub fn new(
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        state: Arc<AppState>,
+        connections: Vec<ConnectionInfo>,
+        prefs: Prefs,
+    ) -> Self {
+        let (tx, rx) = async_channel::unbounded();
+        let focus = cx.focus_handle();
+        motion::sync_preference(cx);
+        cx.observe_window_activation(w, |_, w, cx| {
+            if w.is_window_active() {
+                motion::sync_preference(cx);
+            }
+        })
+        .detach();
+        cx.observe_window_visibility(w, |_, visibility, _, cx| {
+            if visibility.is_visible() {
+                cx.notify();
+            }
+        })
+        .detach();
+        #[cfg(feature = "smoke")]
+        Self::smoke(w, cx);
+        #[cfg(feature = "smoke")]
+        Self::wsl_test(w, cx);
+        w.focus(&focus, cx);
+        cx.spawn_in(w, async move |weak, cx| {
+            while let Ok(msg) = rx.recv().await {
+                if weak
+                    .update_in(cx, |this, w, cx| {
+                        let mut redraw = false;
+                        for m in std::iter::once(msg)
+                            .chain(std::iter::from_fn(|| rx.try_recv().ok()).take(128))
+                        {
+                            redraw |= match &m {
+                                Msg::Tick => {
+                                    this.toast.as_ref().is_some_and(|(_, _, error)| !error)
+                                        || this
+                                            .sessions
+                                            .iter()
+                                            .any(|t| t.pending.is_some() || t.term.jump.is_some())
+                                }
+                                Msg::Progress(id, _, _) => this.active == *id,
+                                Msg::Edits(id, edits) => {
+                                    this.get(*id).is_some_and(|t| &t.edits != edits)
+                                }
+                                Msg::Ssh(id, SessionEvent::Output { .. }) => this.active == *id,
+                                _ => true,
+                            };
+                            this.receive(m, w, cx);
+                        }
+                        if redraw {
+                            cx.notify()
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let timer = tx.clone();
+        state.run(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if timer.send(Msg::Tick).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let weak = cx.weak_entity();
+        w.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| {
+                if this.sessions.is_empty() {
+                    true
+                } else {
+                    this.modal = Some(Modal::Quit);
+                    cx.notify();
+                    false
+                }
+            })
+            .unwrap_or(true)
+        });
+        Self {
+            state,
+            tx,
+            prefs,
+            p: Palette::new(true),
+            focus,
+            file_focus: cx.focus_handle(),
+            tab_scroll: ScrollHandle::new(),
+            connections,
+            sessions: vec![],
+            active: 0,
+            serial: 0,
+            modal: None,
+            popup: None,
+            fields: vec![],
+            query: Self::field(cx, "", "搜索名称、主机或用户名…", false),
+            filter: Self::field(cx, "", "搜索…", false),
+            path_input: Self::field(cx, "", "输入路径…", false),
+            editing_path: false,
+            filter_open: false,
+            fav_index: None,
+            key: false,
+            save: false,
+            checked: false,
+            revealed: false,
+            form_no: 0,
+            form_error: String::new(),
+            saving: false,
+            toast: None,
+            side_drag: false,
+            file_drag: None,
+            refresh: 0,
+            tip: None,
+        }
+    }
+    fn current(&self) -> Option<&Session> {
+        self.get(self.active)
+    }
+    fn get(&self, id: Id) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+    fn tab(&mut self, id: Id) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
+    fn terminal(&mut self) -> Option<&mut Terminal> {
+        self.tab(self.active).map(|s| &mut s.term)
+    }
+    fn note(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        // Keep errors visible until dismissed, even when a background job finishes.
+        if !msg.is_empty() && !matches!(self.toast, Some((_, _, true))) {
+            self.toast = Some((msg, Instant::now(), false))
+        }
+    }
+    fn error(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        if self.modal.is_some() {
+            self.form_error = msg
+        } else {
+            self.toast = Some((msg, Instant::now(), true))
+        }
+    }
+    fn store(&mut self) {
+        if let Err(e) = self.prefs.save(&self.state.dir) {
+            self.error(format!("设置未保存：{e}"))
+        }
+    }
+}
+
+mod actions;
+mod controls;
+mod motion;
+mod panels;
+mod views;
+
+#[cfg(feature = "smoke")]
+mod smoke;
+#[cfg(feature = "smoke")]
+mod wsl_test;
+
+fn remote_time(value: Option<&str>, pattern: &str) -> String {
+    value
+        .and_then(|v| v.strip_prefix("unix:"))
+        .and_then(|v| v.parse().ok())
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map(|date| {
+            date.with_timezone(&chrono::Local)
+                .format(pattern)
+                .to_string()
+        })
+        .unwrap_or_else(|| "—".into())
+}

@@ -1,0 +1,770 @@
+//! Windows GPUI end-to-end checks against a dedicated WSL OpenSSH instance.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::{env, fs};
+
+struct Trial {
+    root: PathBuf,
+    user: String,
+    home: String,
+    port: u16,
+    key: String,
+    fingerprint: String,
+    pi: bool,
+    motion: bool,
+    hash: String,
+}
+
+impl Trial {
+    fn load() -> Option<Self> {
+        let port = env::var("RUSTH_WSL_PORT").ok()?.parse().unwrap();
+        let root = PathBuf::from(env::var_os("RUSTH_PROFILE").unwrap());
+        let user = env::var("RUSTH_WSL_USER").unwrap();
+        let home = env::var("RUSTH_WSL_HOME").unwrap();
+        let key = env::var("RUSTH_WSL_KEY").unwrap();
+        assert!(
+            !root.join("connections.json").exists()
+                && root
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("wsl-")
+        );
+        assert!(home.starts_with("/tmp/rusth-wsl-") && user.starts_with("rth"));
+        assert!(std::path::Path::new(&key).starts_with(&root));
+        let payload: Vec<u8> = (0..2_097_173u32)
+            .map(|v| v.wrapping_mul(113).rotate_right(3) as u8)
+            .collect();
+        fs::write(root.join("数据 sample.bin"), &payload).unwrap();
+        Some(Self {
+            root,
+            user,
+            home,
+            port,
+            key,
+            fingerprint: env::var("RUSTH_WSL_FP").unwrap(),
+            motion: env::var("RUSTH_WSL_MOTION").as_deref() == Ok("1"),
+            pi: env::var("RUSTH_WSL_PI").as_deref() == Ok("1"),
+            hash: format!("{:x}", Sha256::digest(payload)),
+        })
+    }
+    fn check_motion(
+        &self,
+        step: usize,
+        samples: &mut Vec<i32>,
+        done: bool,
+        w: &mut Window,
+        c: &mut App,
+    ) {
+        let up = step == 11;
+        let name = if up { "upload" } else { "download" };
+        if done {
+            // A wrap jumps across nearly the entire track. Count only forward motion
+            // within a cycle, and require multiple independently drawn frames.
+            let forward = samples
+                .windows(2)
+                .filter(|s| if up { s[0] > s[1] } else { s[0] < s[1] })
+                .count();
+            assert!(forward >= 2, "{name} peak positions: {samples:?}");
+            eprintln!("{name} verified, peak y = {samples:?}");
+            samples.clear();
+            return;
+        }
+        w.draw(c).clear(c);
+        let image = w.render_to_image().unwrap();
+        let (width, height) = image.dimensions();
+        let scale = width as f32 / f32::from(w.viewport_size().width);
+        let track = (44. * scale).round() as u32..height - (26. * scale).round() as u32;
+        let green = |y: u32| image.get_pixel(1, y)[1];
+        let y = track.clone().max_by_key(|&row| green(row)).unwrap();
+        let offset = (track.len() as f32 * 0.075) as u32;
+        if green(y) < 155 || y < track.start + offset || y + offset >= track.end {
+            return;
+        }
+        let before = green(y - offset) as i32;
+        let after = green(y + offset) as i32;
+        if samples.len() < 2 {
+            image
+                .save(self.root.join(format!("{name}-{:02}.png", samples.len())))
+                .unwrap();
+        }
+        eprintln!(
+            "{name} y={y}, green above/peak/below = {before}/{}/{after}",
+            green(y)
+        );
+        assert!(
+            if up {
+                after - before > 45
+            } else {
+                before - after > 45
+            },
+            "reversed {name} tail"
+        );
+        samples.push(y as i32);
+        if up && matches!(samples.len(), 3 | 4) {
+            // Exercise the GPUI preference in this isolated test process only.
+            c.set_reduce_motion(true);
+            w.refresh();
+            w.draw(c).clear(c);
+            let still = w.render_to_image().unwrap();
+            let center = (track.start + track.end) / 2;
+            let peak = track.max_by_key(|&row| still.get_pixel(1, row)[1]).unwrap();
+            assert!(peak.abs_diff(center) <= 2 && still.get_pixel(1, peak)[1] > 155);
+            eprintln!("Reduced motion verified, peak y = {peak}");
+            if samples.len() == 3 {
+                still.save(self.root.join("reduced-motion.png")).unwrap();
+            }
+            c.set_reduce_motion(false);
+            w.refresh();
+        }
+    }
+    fn snapshot(&self, name: &str, w: &mut Window, c: &mut App) {
+        w.draw(c).clear(c);
+        w.render_to_image()
+            .unwrap()
+            .save(self.root.join(format!("{name}.png")))
+            .unwrap();
+    }
+}
+
+// Exercise the command panel using its actual hit targets at 960 x 640.
+fn panel_mouse(step: usize, w: &mut Window, cx: &mut App) {
+    use MouseButton::{Left, Right};
+    let (x, y, button) = match step {
+        66 => (710., 64., Some(Left)),   // Command tab, file width = 360
+        67 => (784., 135., Some(Right)), // First recent command
+        68 => (814., 159., Some(Left)),  // Pin
+        69 => (912., 135., None),        // Hover the pinned command
+        70 => (774., 135., Some(Left)),  // Insert
+        72 => (912., 135., Some(Left)),  // Send
+        73 => (938., 135., Some(Left)),  // More
+        75 => (638., 64., Some(Left)),   // File tab, shared width = 360
+        _ => return,
+    };
+    let position = point(px(x), px(y));
+    w.simulate_mouse_move(position, cx);
+    w.draw(cx).clear(cx);
+    if let Some(button) = button {
+        let _ = w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    }
+}
+
+impl Rusth {
+    pub(super) fn wsl_test(w: &Window, cx: &mut Context<Self>) {
+        let Some(trial) = Trial::load() else { return };
+        cx.spawn_in(w, async move |weak, cx| {
+            let mut step = 0;
+            let mut samples = Vec::new();
+            let mut overlay_drawn_at = None;
+            let mut since = Instant::now();
+            loop {
+                let sampling = trial.motion && matches!(step, 11 | 13);
+                cx.background_executor()
+                    .timer(Duration::from_millis(if sampling { 90 } else { 180 }))
+                    .await;
+                if step == 40 && trial.pi && since.elapsed() < Duration::from_millis(3600) {
+                    continue;
+                }
+                let done = cx
+                    .update(|w, c| {
+                        if step == 34 || step >= 65 {
+                            w.draw(c).clear(c);
+                        }
+                        let timeout = match step {
+                            40 => 30,
+                            11 | 13 if sampling => 20,
+                            _ => 10,
+                        };
+                        let timed_out = since.elapsed() > Duration::from_secs(timeout);
+                        if timed_out {
+                            trial.snapshot("failure", w, c);
+                        }
+                        let (advance, capture, key) = weak
+                            .update(c, |app, c| {
+                                if timed_out {
+                                    let info = app.current().map(|s| {
+                                        (&s.failed, &s.fs_error, &s.path, s.term.screen())
+                                    });
+                                    eprintln!(
+                                        "Timeout step {step} {info:?}, {:?}, {}",
+                                        app.toast, app.form_error
+                                    );
+                                    panic!("WSL timeout");
+                                }
+                                let result = app.check_wsl(step, &trial, w, c);
+                                if result.0 {
+                                    c.notify();
+                                }
+                                result
+                            })
+                            .unwrap();
+                        if sampling {
+                            let reduced = c.reduce_motion();
+                            c.set_reduce_motion(false);
+                            trial.check_motion(step, &mut samples, advance, w, c);
+                            c.set_reduce_motion(reduced);
+                        }
+                        if let Some(name) = capture {
+                            // Wait one tick after the hidden window starts the overlay fade.
+                            if matches!(name, "properties" | "commands-menu")
+                                && overlay_drawn_at != Some(step)
+                            {
+                                w.draw(c).clear(c);
+                                overlay_drawn_at = Some(step);
+                                return false;
+                            }
+                            trial.snapshot(name, w, c);
+                        }
+                        if let Some(k) = key {
+                            w.dispatch_keystroke(Keystroke::parse(k).unwrap(), c);
+                        }
+                        if advance {
+                            eprintln!("WSL step {step} ok ({:?})", since.elapsed());
+                            panel_mouse(step, w, c);
+                            if step == 82 {
+                                fs::write(
+                                    trial.root.join("PASSED"),
+                                    format!(
+                                        "WSL OpenSSH, pi={}, SHA256 {}\n",
+                                        trial.pi, trial.hash
+                                    ),
+                                )
+                                .unwrap();
+                                weak.update(c, |a, _| a.sessions.clear()).unwrap();
+                                w.remove_window();
+                                c.quit();
+                                return true;
+                            }
+                            step += 1;
+                            since = Instant::now();
+                        }
+                        false
+                    })
+                    .unwrap();
+                if done {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn check_wsl(
+        &mut self,
+        step: usize,
+        run: &Trial,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) -> (bool, Option<&'static str>, Option<&'static str>) {
+        macro_rules! wait {
+            ($check:expr) => {
+                if !$check {
+                    return (false, None, None);
+                }
+            };
+        }
+        let id = self.active;
+        let mut capture = None;
+        let mut key = None;
+        let t = self.current();
+        let screen = t.map(|s| s.term.screen()).unwrap_or_default();
+        let prompt = t.is_some_and(|s| s.term.ready()) && screen.trim_end().ends_with('$');
+        let demo = format!("{}/demo", run.home);
+        let idle = t.is_some_and(|s| s.job.is_none() && !s.loading && s.pending_cwd.is_none());
+        let has = |name: &str| t.is_some_and(|s| s.files.iter().any(|e| e.name == name));
+        match step {
+            0 => {
+                self.prefs.theme = 1;
+                key = Some("ctrl-n")
+            }
+            1 => {
+                wait!(matches!(self.modal, Some(Modal::Form(None))));
+                self.key = true;
+                for (i, v) in [
+                    "WSL Ubuntu",
+                    "127.0.0.1",
+                    &run.port.to_string(),
+                    &run.user,
+                    "",
+                    &run.key,
+                ]
+                .iter()
+                .enumerate()
+                {
+                    self.fields[i].update(c, |f, c| f.set(v, c));
+                }
+                self.save = false;
+                self.confirm(true, w, c);
+            }
+            2 => {
+                let Some(Modal::Host(_, h, false)) = &self.modal else {
+                    return (false, None, None);
+                };
+                assert_eq!(h.host, "127.0.0.1");
+                assert_eq!(h.port, run.port);
+                assert_eq!(h.fingerprint.trim_end_matches('='), run.fingerprint);
+                self.confirm(false, w, c);
+            }
+            3 => {
+                wait!(prompt && idle && has("demo") && t.unwrap().path == run.home);
+                self.send("cd demo\r");
+            }
+            4 => {
+                wait!(prompt && idle && has("欢迎.txt") && t.unwrap().path == demo);
+                self.send("python3 hello.py\r");
+            }
+            5 => {
+                wait!(prompt && screen.contains("Hello, Rusth!"));
+                self.send("printf '\\033[38;2;62;210;164m原生终端 · Ubuntu / WSL 2\\033[0m\\n'\r");
+            }
+            6 => {
+                wait!(prompt && screen.lines().any(|s| s.starts_with("原生终端")));
+                self.send("ls -lah --color=always\r");
+            }
+            7 => {
+                wait!(prompt && screen.contains("欢迎.txt"));
+                assert_eq!(t.unwrap().term.markers.len(), 4);
+                self.toast = None;
+                capture = Some("bash");
+            }
+            8 => self.send("cd '中文 目录'\r"),
+            9 => {
+                wait!(prompt && idle && t.unwrap().path == format!("{demo}/中文 目录"));
+                self.send("cd -\r");
+            }
+            10 => {
+                wait!(prompt && idle && t.unwrap().path == demo);
+                self.upload(vec![run.root.join("数据 sample.bin")], w, c);
+            }
+            11 => {
+                wait!(idle && has("数据 sample.bin"));
+                self.send("sha256sum '数据 sample.bin'\r");
+            }
+            12 => {
+                wait!(prompt && screen.contains(&run.hash));
+                self.job(
+                    id,
+                    Job::Download(DownloadItem {
+                        remote_path: format!("{demo}/数据 sample.bin"),
+                        local_path: run.root.join("return.bin").to_string_lossy().into_owned(),
+                        overwrite: false,
+                    }),
+                );
+            }
+            13 => {
+                wait!(idle && run.root.join("return.bin").exists());
+                assert_eq!(
+                    fs::read(run.root.join("return.bin")).unwrap(),
+                    fs::read(run.root.join("数据 sample.bin")).unwrap()
+                );
+                self.job(
+                    id,
+                    Job::Rename(
+                        format!("{demo}/数据 sample.bin"),
+                        format!("{demo}/校验.bin"),
+                    ),
+                );
+            }
+            14 => {
+                wait!(idle && has("校验.bin"));
+                let e = t
+                    .unwrap()
+                    .files
+                    .iter()
+                    .find(|e| e.name == "校验.bin")
+                    .unwrap()
+                    .clone();
+                self.inspect(id, e, false);
+            }
+            15 => {
+                wait!(matches!(
+                    self.modal,
+                    Some(Modal::Properties(_, _, _, Some(_)))
+                ));
+                capture = Some("properties");
+            }
+            16 => {
+                self.fields[0].update(c, |f, c| f.set("600", c));
+                self.confirm(false, w, c);
+            }
+            17 => {
+                wait!(idle);
+                w.focus(&self.focus, c);
+                self.send("stat -c 'mode=%a size=%s' 校验.bin\r");
+            }
+            18 => {
+                wait!(prompt && screen.contains("mode=600 size=2097173"));
+                self.send("vim -Nu NONE -n note.txt\r");
+            }
+            19 => {
+                wait!(t.unwrap().term.alt() && screen.contains("note.txt"));
+                self.send("iRusth GPUI / Vim 9.1");
+            }
+            20 => {
+                wait!(screen.contains("Rusth GPUI / Vim"));
+                key = Some("enter");
+            }
+            21 => self.send("中文输入与宽字符测试"),
+            22 => {
+                wait!(screen.contains("中文输入与宽字符测试"));
+                self.toast = None;
+                capture = Some("vim");
+                key = Some("escape");
+            }
+            23 => self.send(":wq\r"),
+            24 => {
+                wait!(prompt);
+                self.send("wc -l note.txt\r");
+                self.refresh_files(id);
+            }
+            25 => {
+                wait!(prompt && screen.contains("2 note.txt") && has("note.txt"));
+                self.send("tmux -f /dev/null new -s rusth\r");
+            }
+            26 => {
+                wait!(t.unwrap().term.alt() && screen.contains("[rusth]"));
+                self.send("echo TMUX-$((7 * 6))\r");
+            }
+            27 => {
+                wait!(screen.contains("TMUX-42"));
+                key = Some("ctrl-b");
+            }
+            28 => {
+                assert!(self.prefs.sidebar);
+                self.send("%");
+            }
+            29 => {
+                wait!(screen.contains('│'));
+                capture = Some("tmux");
+                self.send("exit\r");
+            }
+            30 => {
+                wait!(t.unwrap().term.alt() && !screen.contains('│'));
+                self.send("exit\r");
+            }
+            31 => {
+                wait!(prompt);
+                self.send("htop -u \"$USER\"\r");
+            }
+            32 => {
+                wait!(t.unwrap().term.alt() && screen.contains("F10"));
+                capture = Some("htop");
+                self.send("q");
+            }
+            33 => {
+                wait!(prompt);
+                w.resize(size(px(960.), px(640.)));
+            }
+            34 => {
+                let (width, height) = t.unwrap().term.size();
+                wait!(w.viewport_size().width <= px(960.) && width < 100 && height < 40);
+                self.send("stty size\r");
+            }
+            35 => {
+                let (cols, rows) = t.unwrap().term.size();
+                wait!(
+                    prompt
+                        && screen
+                            .lines()
+                            .any(|line| line.trim() == format!("{rows} {cols}"))
+                );
+                eprintln!("WSL stty verified {rows} rows x {cols} columns");
+                capture = Some("compact");
+            }
+            36 => {
+                self.send("read -rs -p 'Password: ' p; echo; unset p\r");
+            }
+            37 => {
+                wait!(screen.trim_end().ends_with("Password:"));
+                self.send("dummy-never-record\r");
+            }
+            38 => {
+                wait!(prompt);
+                assert!(!screen.contains("dummy-never-record"));
+                self.send("seq 1 6500\r");
+            }
+            39 => {
+                wait!(prompt && screen.contains("6500"));
+                assert_eq!(t.unwrap().term.scrollback_len(), 5000);
+                if run.pi {
+                    self.send("pi\r");
+                }
+            }
+            40 if run.pi => {
+                if screen.contains("escape to return") || screen.contains("enter to sign up") {
+                    return (false, None, Some("escape"));
+                }
+                wait!(
+                    (screen.contains("/login")
+                        || screen.contains("/model")
+                        || screen.contains("esc to")
+                        || screen.contains("───"))
+                        && t.unwrap()
+                            .term
+                            .key(&Keystroke::parse("shift-enter").unwrap())
+                            .as_deref()
+                            == Some("\x1b[13;2u")
+                );
+                self.send("first-line");
+            }
+            41 if run.pi => {
+                if screen.contains("escape to return") {
+                    return (false, None, Some("escape"));
+                }
+                wait!(screen.contains("first-line"));
+                key = Some("shift-enter");
+            }
+            42 if run.pi => self.send("second-line"),
+            43 if run.pi => {
+                wait!(
+                    screen.lines().any(|l| l.trim() == "first-line")
+                        && screen.lines().any(|l| l.trim() == "second-line")
+                );
+                capture = Some("pi");
+                key = Some("ctrl-c");
+            }
+            44 | 45 if run.pi && !prompt => key = Some("ctrl-c"),
+            40..=45 => (),
+            46 => {
+                wait!(prompt);
+                self.send("exit\r");
+            }
+            47 => {
+                wait!(t.unwrap().failed.is_some());
+                capture = Some("offline");
+            }
+            48 => {
+                if !t.unwrap().reconnecting && t.unwrap().failed.is_some() {
+                    self.start(t.unwrap().c.clone(), None, Some(id), None, w, c);
+                    return (false, None, None);
+                }
+                wait!(prompt && idle && has("demo"));
+                self.send("echo RECONNECTED-$((5+5))\r");
+            }
+            49 => {
+                wait!(prompt && screen.contains("RECONNECTED-10"));
+                self.toast = None;
+                capture = Some("reconnect");
+            }
+            50 => self.send("cd demo\r"),
+            51 => {
+                wait!(prompt && idle && t.unwrap().path == demo);
+                self.job(
+                    id,
+                    Job::Download(DownloadItem {
+                        remote_path: format!("{demo}/note.txt"),
+                        local_path: run.root.join("vim-note.txt").to_string_lossy().into_owned(),
+                        overwrite: false,
+                    }),
+                );
+            }
+            52 => {
+                wait!(idle && run.root.join("vim-note.txt").is_file());
+                assert_eq!(
+                    fs::read_to_string(run.root.join("vim-note.txt")).unwrap(),
+                    "Rusth GPUI / Vim 9.1\n中文输入与宽字符测试\n"
+                );
+                self.send("cd missing-for-test\r");
+            }
+            53 => {
+                wait!(prompt && idle && screen.contains("No such file or directory"));
+                assert_eq!(
+                    t.unwrap().cwd,
+                    demo,
+                    "failed cd must keep the last valid shell path"
+                );
+                self.send("cd ..\r");
+            }
+            54 => {
+                wait!(prompt && idle && has("demo"));
+                assert_eq!(t.unwrap().cwd, run.home);
+                self.send("cd demo && printf '\\033]7;file://wsl%s\\007' \"$PWD\"\r");
+            }
+            55 => {
+                wait!(prompt && idle && t.unwrap().path == demo);
+                let file = t
+                    .unwrap()
+                    .files
+                    .iter()
+                    .find(|e| e.name == "校验.bin")
+                    .unwrap()
+                    .clone();
+                self.prefs.undo = 1;
+                self.inspect(id, file, true);
+            }
+            56 => {
+                wait!(matches!(
+                    self.modal,
+                    Some(Modal::Confirm(_, Job::Delete(_, 1), _))
+                ));
+                self.confirm(false, w, c);
+                assert!(self.current().unwrap().pending.is_some());
+                self.prefs.commands = true;
+                capture = Some("commands-undo");
+            }
+            57 => {
+                wait!(idle && !has("校验.bin"));
+                self.prefs.commands = false;
+                self.send("test ! -e 校验.bin && echo REMOVED-$((2+2))\r");
+            }
+            58 => {
+                wait!(prompt && screen.contains("REMOVED-4"));
+                self.start(t.unwrap().c.clone(), None, None, None, w, c);
+            }
+            59 => {
+                wait!(prompt && self.sessions.len() == 2 && idle && has("demo"));
+                self.send("printf 'SESSION-%d\\n' 2\r");
+            }
+            60 => {
+                wait!(prompt && screen.lines().any(|s| s == "SESSION-2"));
+                self.select(self.sessions[0].id, w, c);
+                self.send("seq 1 50000\r");
+            }
+            61 => {
+                wait!(prompt && screen.lines().any(|s| s == "50000"));
+                assert_eq!(t.unwrap().term.scrollback_len(), 5000);
+                assert_eq!(t.unwrap().path, demo);
+                assert!(self.sessions[1].term.screen().contains("SESSION-2"));
+                self.terminal().unwrap().scroll(120);
+            }
+            62 => {
+                assert!(t.unwrap().term.scrolled());
+                key = Some("ctrl-end");
+            }
+            63 => {
+                wait!(!t.unwrap().term.scrolled());
+                assert!(self.sessions.iter().all(|s| s.term.online));
+                self.toast = None;
+                capture = Some("sessions");
+            }
+            64 => {
+                let history = &self.prefs.history;
+                for item in [
+                    "cd demo",
+                    "python3 hello.py",
+                    "vim -Nu NONE -n note.txt",
+                    "tmux -f /dev/null new -s rusth",
+                    "seq 1 6500",
+                ] {
+                    assert!(history.iter().any(|v| v.command == item), "missing {item}");
+                }
+                assert!(!history.iter().any(|v| [
+                    "first-line",
+                    "second-line",
+                    "dummy-never-record",
+                    ":wq",
+                    "TMUX-"
+                ]
+                .iter()
+                .any(|bad| v.command.contains(bad))));
+                self.send("clear; ls -lah --color=always\r");
+            }
+            65 => {
+                wait!(prompt && screen.contains("note.txt"));
+                self.send("echo $((++count))\r");
+            }
+            66 => {
+                wait!(
+                    prompt
+                        && screen.lines().any(|line| line == "1")
+                        && self.prefs.history[0].command == "echo $((++count))"
+                );
+            }
+            67 => {
+                wait!(self.prefs.commands && t.unwrap().term.size().0 == 77);
+                assert_eq!(self.prefs.sidebar_width(), 360.);
+                eprintln!("Command panel: {} cols", t.unwrap().term.size().0);
+            }
+            68 => {
+                wait!(
+                    matches!(&self.popup, Some((Popup::Command(cmd), _)) if cmd == "echo $((++count))")
+                );
+                assert!(prompt);
+            }
+            69 => {
+                wait!(self.popup.is_none() && self.prefs.history[0].favorite);
+            }
+            70 => capture = Some("commands"),
+            71 => {
+                wait!(!prompt && screen.trim_end().ends_with("$ echo $((++count))"));
+                assert!(self.focus.is_focused(w));
+                self.send("\x15");
+            }
+            72 => {
+                wait!(prompt);
+                assert!(!screen.lines().any(|line| line == "2"));
+            }
+            73 => {
+                wait!(prompt && screen.lines().any(|line| line == "2"));
+                assert!(!screen.lines().any(|line| line == "3"));
+                assert!(self.prefs.history[0].favorite);
+            }
+            74 => {
+                wait!(
+                    matches!(&self.popup, Some((Popup::Command(cmd), _)) if cmd == "echo $((++count))")
+                );
+                capture = Some("commands-menu");
+                key = Some("escape");
+            }
+            75 => wait!(self.popup.is_none()),
+            76 => {
+                wait!(!self.prefs.commands && t.unwrap().term.size().0 == 77);
+                assert_eq!(self.prefs.sidebar_width(), 360.);
+                let t = self.tab(id).unwrap();
+                t.selected = Some(t.files.iter().position(|e| e.name == "note.txt").unwrap());
+                self.refresh_files(id);
+            }
+            77 => {
+                wait!(idle);
+                let t = t.unwrap();
+                assert_eq!(t.files[t.selected.unwrap()].name, "note.txt");
+                self.toggle_filter(w, c);
+                self.filter.update(c, |f, c| f.set("no-match-test", c));
+                w.focus(&self.file_focus, c);
+            }
+            78 => {
+                assert!(self.file_focus.is_focused(w));
+                capture = Some("filter-empty");
+                key = Some("f2");
+            }
+            79 => {
+                assert!(self.modal.is_none(), "F2 targeted a hidden file");
+                self.filter.update(c, |f, c| f.set("HELLO", c));
+                w.focus(&self.filter.read(c).focus_handle.clone(), c);
+            }
+            80 => key = Some("down"),
+            81 => {
+                assert!(self.file_focus.is_focused(w));
+                let t = t.unwrap();
+                assert_eq!(t.files[t.selected.unwrap()].name, "hello.py");
+                key = Some("f2");
+            }
+            82 => {
+                assert!(
+                    matches!(&self.modal, Some(Modal::Name(_, Some(path))) if path.ends_with("/hello.py"))
+                );
+                self.cancel_modal(w, c);
+                self.toggle_filter(w, c);
+            }
+            _ => unreachable!(),
+        }
+        (true, capture, key)
+    }
+}

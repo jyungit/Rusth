@@ -1,0 +1,87 @@
+name: Windows
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: 1.99.1-x86_64-pc-windows-msvc
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Rust with rustfmt and Clippy
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Fetch locked Windows dependencies
+        run: cargo fetch --locked --target x86_64-pc-windows-msvc
+      - name: Test workspace
+        run: cargo test --workspace --locked
+      - name: Lint all targets and features
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Check third-party notices
+        run: python -X utf8 tools/notices.py
+      - name: Build and verify release packages
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a vX.Y.Z tag' }
+          $notes = "docs/releases/$env:GITHUB_REF_NAME.md"
+          if (!(Test-Path -LiteralPath $notes -PathType Leaf)) { throw 'Missing release notes' }
+          $zip = Join-Path $env:RUNNER_TEMP 'nsis.zip'
+          $url = 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1') {
+            throw 'Unexpected NSIS archive checksum'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
+          ./tools/package.ps1 -Tag $env:GITHUB_REF_NAME -MakeNSIS "$env:RUNNER_TEMP/nsis-3.11/makensis.exe"
+          Copy-Item -LiteralPath $notes -Destination target/release-notes.md
+      - name: Transfer verified packages and release notes
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-release
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/${{ github.ref_name }}/
+            target/release-notes.md
+
+  draft:
+    needs: check
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-release
+      - name: Create draft release for the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          cd "dist/$tag"
+          sha256sum --check --strict SHA256SUMS.txt
+          base="Rusth-${tag#v}-windows-x64"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Rusth $tag" --notes-file ../../target/release-notes.md \
+            "$base.zip" "$base-Setup.exe" SHA256SUMS.txt

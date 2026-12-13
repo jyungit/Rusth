@@ -1,0 +1,177 @@
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::Path};
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct Command {
+    pub command: String,
+    pub favorite: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub theme: usize,
+    pub cursor: usize,
+    pub divider: usize,
+    pub font: u8,
+    pub width: f32,
+    pub sidebar: bool,
+    pub commands: bool,
+    pub follow: bool,
+    pub undo: u8,
+    pub history: Vec<Command>,
+    pub favorites: BTreeMap<String, Vec<String>>,
+}
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            theme: 0,
+            cursor: 0,
+            divider: 1,
+            font: 12,
+            width: 360.,
+            sidebar: true,
+            commands: false,
+            follow: true,
+            undo: 6,
+            history: vec![],
+            favorites: Default::default(),
+        }
+    }
+}
+impl Prefs {
+    pub fn load(root: &Path) -> anyhow::Result<Self> {
+        let file = root.join("gpui-settings.json");
+        if !file.try_exists()? {
+            return Ok(Self::default());
+        }
+        let mut p: Self = serde_json::from_slice(&std::fs::read(file)?)?;
+        p.font = p.font.clamp(9, 26);
+        p.width = p.width.clamp(288., 620.);
+        p.undo = p.undo.min(10);
+        Ok(p)
+    }
+    pub fn sidebar_width(&self) -> f32 {
+        self.width
+    }
+    pub fn resize_sidebar(&mut self, width: f32) {
+        self.width = width.clamp(288., 620.);
+    }
+    pub fn save(&self, root: &Path) -> anyhow::Result<()> {
+        std::fs::create_dir_all(root)?;
+        let mut f = tempfile::NamedTempFile::new_in(root)?;
+        serde_json::to_writer_pretty(&mut f, self)?;
+        f.persist(root.join("gpui-settings.json"))?;
+        Ok(())
+    }
+    pub fn record(&mut self, command: String) {
+        if command.trim().is_empty()
+            || command
+                .chars()
+                .any(|c| c.is_control() && c != '\t' && c != '\n')
+        {
+            return;
+        }
+        let favorite = self
+            .history
+            .iter()
+            .any(|v| v.command == command && v.favorite);
+        self.history.retain(|v| v.command != command);
+        self.history.insert(0, Command { command, favorite });
+        let mut index = 0;
+        self.history.retain(|v| {
+            index += 1;
+            index <= 100 || v.favorite
+        });
+    }
+}
+pub fn valid_name(s: &str) -> bool {
+    !matches!(s, "" | "." | "..") && !s.contains('/') && !s.chars().any(char::is_control)
+}
+pub fn resolve(base: &str, path: &str, home: &str) -> String {
+    let path = path.trim();
+    if path == "~" {
+        home.into()
+    } else if let Some(p) = path.strip_prefix("~/") {
+        rusth_core::sftp::remote_join(home, p)
+    } else if path.starts_with('/') {
+        path.into()
+    } else {
+        rusth_core::sftp::remote_join(base, path)
+    }
+}
+pub fn cd(path: &str) -> Option<String> {
+    (!path.chars().any(char::is_control))
+        .then(|| format!("cd -- '{}'\r", path.replace('\'', "'\\''")))
+}
+pub fn follow(cmd: &str, base: &str, home: &str, prev: &str) -> Option<String> {
+    let c = cmd.trim();
+    if matches!(c, "cd -" | "popd") {
+        return (!prev.is_empty()).then(|| prev.to_owned());
+    }
+    if c == "cd" {
+        return Some(home.to_owned());
+    }
+    let p = c
+        .strip_prefix("cd ")
+        .or_else(|| c.strip_prefix("pushd "))?
+        .trim();
+    let p = p.strip_prefix("-- ").unwrap_or(p);
+    if p.contains(['$', '`', ';', '|', '&', '(', ')', '>', '<', '*', '?', '\n']) {
+        return None;
+    }
+    let p = if p.len() >= 2
+        && ((p.starts_with('\'') && p.ends_with('\'')) || (p.starts_with('"') && p.ends_with('"')))
+    {
+        &p[1..p.len() - 1]
+    } else if p.contains([' ', '\t', '\\', '\'', '"']) {
+        return None;
+    } else {
+        p
+    };
+    Some(resolve(base, p, home))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shell_paths() {
+        assert_eq!(cd("/a'b").unwrap(), "cd -- '/a'\\''b'\r");
+        assert!(cd("/bad\n").is_none());
+        assert!(follow("cd $(mktemp -d)", "/", "/home", "").is_none());
+        assert_eq!(
+            follow("cd 'one two'", "/a", "/home", "").unwrap(),
+            "/a/one two"
+        );
+        assert!(!valid_name(".."));
+        assert!(!valid_name("a/b"))
+    }
+    #[test]
+    fn commands_and_files_share_the_saved_file_width() {
+        let mut p: Prefs =
+            serde_json::from_str(r#"{"width":410,"command_width":260,"commands":true}"#).unwrap();
+        assert_eq!(p.sidebar_width(), 410.);
+        p.resize_sidebar(190.);
+        assert_eq!(p.sidebar_width(), 288.);
+        p.commands = false;
+        assert_eq!(p.sidebar_width(), 288.);
+        p.resize_sidebar(340.);
+        let dir = tempfile::tempdir().unwrap();
+        p.save(dir.path()).unwrap();
+        let mut loaded = Prefs::load(dir.path()).unwrap();
+        assert_eq!(loaded.sidebar_width(), 340.);
+        loaded.commands = true;
+        assert_eq!(loaded.sidebar_width(), 340.);
+    }
+    #[test]
+    fn keep_favorite() {
+        let mut p = Prefs::default();
+        p.record("pwd".into());
+        p.history[0].favorite = true;
+        for i in 0..200 {
+            p.record(format!("echo {i}"))
+        }
+        assert_eq!(p.history.len(), 101);
+        let d = tempfile::tempdir().unwrap();
+        p.save(d.path()).unwrap();
+        assert_eq!(Prefs::load(d.path()).unwrap().history, p.history)
+    }
+}
