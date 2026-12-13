@@ -162,11 +162,6 @@ impl Rusth {
                     .font_weight(FontWeight::BOLD)
                     .ml(px(3.)),
             )
-            .child(
-                label(concat!("v", env!("CARGO_PKG_VERSION")), 11., p.quiet)
-                    .font_family("Consolas")
-                    .ml(px(3.)),
-            )
             .child(divider())
             .child(
                 action(cx, "vault", |a, w, c| a.select(0, w, c))
