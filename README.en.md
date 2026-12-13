@@ -2,7 +2,9 @@
 
 [简体中文](README.md) · Windows x64 · Rust + GPUI · [MIT](LICENSE)
 
-Rusth puts an SSH terminal and an SFTP browser in one native Windows window. Change directories in the shell and the file browser can follow. Open a remote file locally, edit it and send it back without leaving the session.
+Rusth is a high-performance SSH client for Windows with GPU-accelerated terminal rendering and a built-in SFTP browser. When you tail a busy log, Rusth batches incoming output into fewer redraws. Background tabs keep receiving output without making the active window repaint.
+
+Change directories in the shell and the file browser can follow. Open a remote file locally, edit it and send it back without leaving the session.
 
 ![Bash and the SFTP browser connected to Ubuntu under WSL](docs/images/bash.png)
 

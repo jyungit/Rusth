@@ -2,8 +2,10 @@
   <img src="assets/rusth.svg" width="76" height="76" alt="Rusth">
 </p>
 <h1 align="center">Rusth</h1>
-<p align="center">Windows 原生 SSH 终端与 SFTP 文件管理器</p>
+<p align="center">面向 Windows 的高性能 SSH 终端与 SFTP 文件管理器</p>
 <p align="center"><strong>Windows x64</strong> · Rust + GPUI · <a href="LICENSE">MIT</a> · <a href="README.en.md">English</a></p>
+
+Rusth 使用 GPUI 的 GPU 加速渲染。查看持续刷新的日志时，终端会把多条输出合并到一次重绘中。后台标签页也会继续接收输出，无需反复重绘当前窗口。
 
 在终端里 `cd` 到项目目录，右侧文件列表可以跟着切换。选一个文件下载、编辑并回传，或切到命令页插入常用命令，终端始终留在同一个窗口。
 
