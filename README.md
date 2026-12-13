@@ -13,7 +13,7 @@ Rusth 使用 GPUI 的 GPU 加速渲染。查看持续刷新的日志时，终端
 
 ## 安装
 
-在 [GitHub Releases](https://github.com/jyungit/Rusth/releases) 的 **Assets** 中选择一个 Windows x64 包。首个公开版本发布前，可以[从源码构建](#从源码构建)。
+在 [GitHub Releases](https://github.com/jyungit/Rusth/releases/latest) 的 **Assets** 中选择一个 Windows x64 包，也可以[从源码构建](#从源码构建)。
 
 | 文件 | 使用方式 |
 | --- | --- |

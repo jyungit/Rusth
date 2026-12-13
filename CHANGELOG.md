@@ -1,8 +1,6 @@
 # 更新记录
 
-## 待发布
-
-### [0.1.0](docs/releases/v0.1.0.md)
+## [0.1.0](docs/releases/v0.1.0.md) · 2026-12-13
 
 首个公开版本面向 Windows x64。
 

@@ -10,7 +10,7 @@ Change directories in the shell and the file browser can follow. Open a remote f
 
 ## Get started
 
-Choose `Rusth-<version>-windows-x64-Setup.exe` or extract the ZIP under [Releases](https://github.com/jyungit/Rusth/releases) → **Assets**. The app uses Simplified Chinese and stores settings in the Windows user profile. Windows builds are unsigned. Check the download against `SHA256SUMS.txt` with `Get-FileHash -Algorithm SHA256`. Before the first release, use the source build below.
+Choose `Rusth-<version>-windows-x64-Setup.exe` or extract the ZIP under [Releases](https://github.com/jyungit/Rusth/releases/latest) → **Assets**. The app uses Simplified Chinese and stores settings in the Windows user profile. Windows builds are unsigned. Check the download against `SHA256SUMS.txt` with `Get-FileHash -Algorithm SHA256`.
 
 - Press **Ctrl+N** to connect with a password or private key. Confirm the host fingerprint with the server administrator before accepting it.
 - Drag a local file into **文件** to upload it. Right-click remote files for downloads and permissions. Shell directory tracking works best with OSC 7.
