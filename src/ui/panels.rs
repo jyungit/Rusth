@@ -23,6 +23,15 @@ impl Render for CommandPreview {
             .child(label("单击插入 · 右键更多操作", 11., p.dim))
     }
 }
+fn busy_icon(p: Palette, cx: &App) -> Svg {
+    ico("refresh-cw", 14., p.accent).when(!cx.reduce_motion(), |icon| {
+        icon.with_timed_transformation(
+            TimedTransformation::rotation(Duration::from_millis(1200), Transformation::default())
+                .with_max_fps(30.),
+        )
+    })
+}
+
 impl Rusth {
     pub(super) fn workspace(&self, t: &Session, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
@@ -55,7 +64,7 @@ impl Rusth {
                 MouseButton::Right,
                 cx.listener(|a, e: &MouseDownEvent, w, c| {
                     w.focus(&a.focus, c);
-                    a.popup = Some((Popup::Terminal, e.position));
+                    a.popup = Some((Popup::Terminal, MenuAnchor::Pointer(e.position)));
                     c.notify()
                 }),
             )
@@ -368,18 +377,23 @@ impl Rusth {
         ));
         if !commands {
             header = header
-                .child(
-                    self.ib(cx, "刷新 · F5", "refresh-cw", false, move |a, _, _| {
-                        a.refresh_files(id)
-                    }),
-                )
-                .child(self.ib(
-                    cx,
-                    "更多远程文件操作",
-                    "ellipsis",
-                    false,
-                    |a, w, _| a.popup = Some((Popup::Files, w.mouse_position())),
-                ))
+                .when(t.listing.is_some(), |v| {
+                    v.child(self.ib(
+                        cx,
+                        "取消目录加载 · Esc",
+                        "x",
+                        false,
+                        move |a, _, _| a.cancel_listing(id),
+                    ))
+                })
+                .when(t.listing.is_none(), |v| {
+                    v.child(
+                        self.ib(cx, "刷新 · F5", "refresh-cw", false, move |a, _, _| {
+                            a.refresh_files(id)
+                        }),
+                    )
+                })
+                .child(self.menu_button(cx, "更多远程文件操作", "ellipsis", Popup::Files))
         } else {
             header = header.child(self.ib(cx, "添加常用命令", "plus", false, |a, w, c| {
                 a.show(Modal::Snippet(None), w, c)
@@ -422,6 +436,29 @@ impl Rusth {
         if self.editing_path {
             nav = nav.child(self.field_box(&self.path_input, w, cx))
         } else {
+            for (direction, icon, title) in [
+                (Navigate::Back, "arrow-left", "后退 · Alt+←"),
+                (Navigate::Forward, "arrow-right", "前进 · Alt+→"),
+            ] {
+                nav = if t.directories.target(direction).is_some() {
+                    nav.child(
+                        self.ib(cx, title, icon, false, move |a, w, c| {
+                            w.focus(&a.file_focus, c);
+                            a.history(id, direction);
+                        })
+                        .size(px(24.)),
+                    )
+                } else {
+                    nav.child(
+                        row()
+                            .size(px(24.))
+                            .flex_shrink_0()
+                            .justify_center()
+                            .opacity(0.45)
+                            .child(ico(icon, 15., p.quiet)),
+                    )
+                };
+            }
             let parts = path
                 .split('/')
                 .filter(|s| !s.is_empty())
@@ -431,34 +468,55 @@ impl Rusth {
                 .h_full()
                 .min_w_0()
                 .overflow_hidden()
-                .gap(px(3.))
-                .child(
-                    action(cx, "root", move |a, _, _| a.browse(id, "/".into()))
-                        .px(px(4.))
-                        .child(label("/", 13., p.dim)),
-                );
+                .gap(px(1.));
             let mut prefix = String::new();
-            for (i, part) in parts.iter().enumerate() {
-                prefix.push('/');
-                prefix.push_str(part);
-                let to = prefix.clone();
-                if i + 3 < parts.len() {
-                    continue;
+            for (i, part) in std::iter::once("/")
+                .chain(parts.iter().copied())
+                .enumerate()
+            {
+                if i > 0 {
+                    prefix.push('/');
+                    prefix.push_str(part);
+                    if i + 2 < parts.len() {
+                        continue;
+                    }
+                    crumb = crumb.child(ico("chevron-right", 12., p.quiet));
                 }
-                crumb = crumb.child(ico("chevron-right", 12., p.quiet));
-                if i + 1 == parts.len() {
-                    crumb = crumb.child(
-                        label(part.to_string(), 13., p.text)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate(),
-                    )
+                let current = i == parts.len();
+                let to = if i == 0 {
+                    "/".to_owned()
                 } else {
-                    crumb = crumb.child(
-                        action(cx, ("crumb", i), move |a, _, _| a.browse(id, to.clone()))
-                            .max_w(px(68.))
-                            .child(label(part.to_string(), 12., p.dim).truncate()),
-                    )
-                }
+                    prefix.clone()
+                };
+                let hint = if current {
+                    format!("{to} · 编辑路径 · Ctrl+L")
+                } else {
+                    to.clone()
+                };
+                crumb = crumb.child(
+                    action(cx, ("crumb", i), move |a, w, c| {
+                        if current {
+                            a.edit_path(w, c)
+                        } else {
+                            a.browse(id, to.clone())
+                        }
+                    })
+                    .h(px(26.))
+                    .px(px(5.))
+                    .min_w_0()
+                    .rounded(px(5.))
+                    .when(i == 0, |v| v.flex_shrink_0())
+                    .when(!current, |v| v.max_w(px(68.)))
+                    .text_size(px(13.))
+                    .text_color(rgb(if current { p.text } else { p.dim }))
+                    .when(current, |v| {
+                        v.font_weight(FontWeight::SEMIBOLD).cursor_text()
+                    })
+                    .hover(move |v| v.bg(rgb(p.hover)).text_color(rgb(p.accent)))
+                    .active(move |v| v.bg(rgb(p.soft)))
+                    .tooltip(move |_, c| c.new(|_| Hint(hint.clone().into(), p)).into())
+                    .child(div().min_w_0().truncate().child(part.to_owned())),
+                );
             }
             nav = nav.child(crumb)
         }
@@ -468,16 +526,20 @@ impl Rusth {
                     a.favorite()
                 }),
             )
-            .child(self.ib(
-                cx,
-                "在终端打开",
-                "arrow-right",
-                false,
-                move |a, w, c| a.open_cwd(&path, w, c),
-            ));
+            .child(
+                self.ib(cx, "在终端打开", "terminal", false, move |a, w, c| {
+                    a.open_cwd(&path, w, c)
+                }),
+            );
         panel = panel.child(nav);
         let visible = self.visible_files(cx);
         let count = visible.len();
+        let selected_count = t
+            .selection
+            .indices
+            .iter()
+            .filter(|i| visible.binary_search(i).is_ok())
+            .count();
         let view = cx.entity();
         let list = uniform_list(("files", id), count + 1, move |range, w, c| {
             view.update(c, |a, c| {
@@ -499,20 +561,53 @@ impl Rusth {
         if matches!(self.modal, Some(Modal::Name(_, Some(_)))) && !self.form_error.is_empty() {
             panel = panel.child(label(self.form_error.clone(), 12., p.bad).px(px(10.)));
         }
-        if let Some(err) = &t.fs_error {
-            panel = panel.child(label(err.clone(), 12., p.bad).p(px(12.)))
+        if let Some((target, err, direction)) = &t.fs_error {
+            let direction = *direction;
+            let retry = target.clone();
+            panel = panel.child(
+                row()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .flex_shrink_0()
+                    .child(ico("circle-x", 15., p.bad))
+                    .child(
+                        label(format!("无法读取 {target} · {err}"), 12., p.bad)
+                            .id("list-error")
+                            .flex_1()
+                            .min_w_0()
+                            .max_h(px(76.))
+                            .overflow_y_scroll(),
+                    )
+                    .child(self.btn(cx, "重试", false, move |a, _, _| {
+                        a.navigate(id, retry.clone(), direction)
+                    })),
+            );
         }
-        let empty_text = if t.loading && t.path.is_empty() {
-            Some("正在读取目录…")
-        } else if count == 0 && !t.loading && t.fs_error.is_none() && t.term.online {
-            Some(if self.filter.read(cx).content.is_empty() {
-                "空文件夹"
+        let mut activity = t.file_activity(self.prefs.follow).map(|text| {
+            row()
+                .h(px(30.))
+                .flex_shrink_0()
+                .bg(rgb(p.soft))
+                .px(px(11.))
+                .gap(px(8.))
+                .child(busy_icon(p, cx))
+                .child(label(text, 12., p.accent).flex_1().min_w_0().truncate())
+        });
+        let empty_text =
+            if count == 0 && activity.is_none() && t.fs_error.is_none() && t.term.online {
+                Some(if self.filter.read(cx).content.is_empty() {
+                    if t.path.is_empty() {
+                        "按 F5 加载远程目录"
+                    } else {
+                        "空文件夹"
+                    }
+                } else {
+                    "没有匹配的文件"
+                })
             } else {
-                "没有匹配的文件"
-            })
-        } else {
-            None
-        };
+                None
+            };
         panel = panel.child(
             div()
                 .id("file-drop")
@@ -527,19 +622,32 @@ impl Rusth {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|a, e: &MouseDownEvent, _, c| {
-                        a.popup = Some((Popup::Files, e.position));
+                        a.popup = Some((Popup::Files, MenuAnchor::Pointer(e.position)));
                         c.notify()
                     }),
                 )
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|a, _, w, c| {
+                    cx.listener(move |a, _, w, c| {
+                        if let Some(t) = a.tab(id) {
+                            t.selection = Selection::default();
+                        }
                         a.editing_path = false;
                         w.focus(&a.file_focus, c);
                         c.notify()
                     }),
                 )
-                .child(list)
+                .child(list.when(t.changing_directory(), |v| v.opacity(0.42)))
+                .when(t.changing_directory(), |v| {
+                    v.child(
+                        col()
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .cursor_default()
+                            .children(activity.take()),
+                    )
+                })
                 .when_some(empty_text, |v, text| {
                     v.child(
                         label(text, 12., p.dim)
@@ -547,20 +655,47 @@ impl Rusth {
                             .top(px(37.))
                             .left(px(12.)),
                     )
-                })
-                .when(t.loading && !t.path.is_empty(), |v| {
-                    v.child(
-                        label("正在刷新…", 12., p.dim)
-                            .absolute()
-                            .bottom(px(8.))
-                            .right(px(10.))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(4.))
-                            .bg(rgb(p.raised)),
-                    )
                 }),
         );
+        // Keep the parent row and file hit targets stationary during background reads.
+        if let Some(status) = activity {
+            panel = panel.child(status);
+        }
+        if !t.changing_directory() && selected_count > 1 {
+            panel = panel.child(
+                row()
+                    .flex_shrink_0()
+                    .h(px(35.))
+                    .px(px(9.))
+                    .gap(px(3.))
+                    .bg(rgb(p.soft))
+                    .child(
+                        label(format!("已选 {selected_count} 项"), 12., p.accent)
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(self.ib(cx, "下载选中项", "download", false, Self::download_selected))
+                    .child(self.ib(
+                        cx,
+                        "复制选中路径 · Ctrl+C",
+                        "copy",
+                        false,
+                        Self::copy_selected,
+                    ))
+                    .child(self.ib(
+                        cx,
+                        "删除选中项 · Delete",
+                        "trash-2",
+                        false,
+                        Self::delete_selected,
+                    ))
+                    .child(self.ib(cx, "清除选择", "x", false, move |a, _, _| {
+                        if let Some(t) = a.tab(id) {
+                            t.selection = Selection::default();
+                        }
+                    })),
+            );
+        }
         if !t.edits.is_empty() {
             let mut local = col()
                 .id("local-changes")
@@ -583,7 +718,7 @@ impl Rusth {
                         .child(label(if ready { "已修改" } else { "检查中" }, 11., p.warn))
                         .when(ready, |v| {
                             v.child(self.ib(cx, "上传更改", "upload", false, move |a, _, _| {
-                                a.job(id, Job::Return(path.clone()))
+                                a.job(id, Job::Return(path.clone()));
                             }))
                         })
                         .child(self.ib(cx, "放弃更改", "x", false, move |a, w, c| {
@@ -607,7 +742,7 @@ impl Rusth {
                 let mut drop = col()
                     .id("favorites")
                     .absolute()
-                    .top(px(if self.filter_open { 122. } else { 76. }))
+                    .top(px(if self.filter_open { 123. } else { 79. }))
                     .left(px(8.))
                     .right(px(64.))
                     .max_h(px(230.))
@@ -622,7 +757,7 @@ impl Rusth {
                 for (i, s) in favs.into_iter().enumerate() {
                     let path = s.clone();
                     let remove = s.clone();
-                    let host = t.host();
+                    let host = t.host().to_lowercase();
                     drop = drop.child(
                         action(cx, ("fav", i), move |a, w, c| {
                             a.editing_path = false;
@@ -684,7 +819,10 @@ impl Rusth {
                         row()
                             .h(px(38.))
                             .px(px(10.))
-                            .gap(px(5.))
+                            .gap(px(8.))
+                            .when(job.percent.is_none() && !cancelling, |v| {
+                                v.child(busy_icon(p, cx))
+                            })
                             .child(label(text, 12., p.text).flex_1().min_w_0().truncate())
                             .when(job.op.cancellable() && !cancelling, |v| {
                                 v.child(self.ib(cx, "取消操作", "x", false, move |_, _, _| {
@@ -722,7 +860,7 @@ impl Rusth {
                     })),
             )
         }
-        panel
+        self.task_panel(panel, t, cx)
     }
     fn file_row(
         &self,
@@ -741,16 +879,32 @@ impl Rusth {
             .gap(px(8.))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(p.raised)));
+        let t = self.get(id).unwrap();
         let Some(e) = e else {
+            let single = self.prefs.parent_single_click;
+            let clicks = if single { 1 } else { 2 };
+            let hint = if single {
+                "单击返回上一级 · Backspace"
+            } else {
+                "双击返回上一级 · Backspace"
+            };
             return r
+                .aria_label(hint)
                 .child(ico("arrow-up", 14., p.quiet))
                 .child(label("..", 13., p.dim))
-                .on_click(cx.listener(|a, _, _, c| {
-                    a.up();
-                    c.notify()
-                }));
+                .when(t.path == "/" || t.path.is_empty(), |v| {
+                    v.opacity(0.5).cursor_default()
+                })
+                .when(t.path != "/" && !t.path.is_empty(), |v| {
+                    v.tooltip(move |_, c| c.new(|_| Hint(hint.into(), p)).into())
+                        .on_click(cx.listener(move |a, e: &ClickEvent, _, c| {
+                            if e.is_keyboard() || e.click_count() == clicks {
+                                a.up();
+                                c.notify();
+                            }
+                        }))
+                });
         };
-        let t = self.get(id).unwrap();
         let name = e.name.clone();
         let is_dir = e.kind == RemoteEntryKind::Directory;
         let glyph = if is_dir {
@@ -798,20 +952,27 @@ impl Rusth {
         let a = e.clone();
         let b = e.clone();
         let d = e.clone();
+        let index = index.unwrap();
         r = r
-            .when(t.selected == index, |v| v.bg(rgb(p.soft)))
+            .when(t.selection.indices.contains(&index), |v| v.bg(rgb(p.soft)))
             .when(t.locked(&e.path), |v| v.opacity(0.5))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |s, e: &MouseDownEvent, _, _| {
-                    s.file_drag = Some((e.position, d.clone()));
+                cx.listener(move |s, e: &MouseDownEvent, w, c| {
+                    c.stop_propagation();
+                    s.editing_path = false;
+                    w.focus(&s.file_focus, c);
+                    let m = e.modifiers;
+                    s.file_drag = (!m.control && !m.shift).then(|| (e.position, d.clone()));
+                    let visible = if m.shift { s.visible_files(c) } else { vec![] };
                     if let Some(t) = s.tab(id) {
-                        t.selected = index
+                        t.selection.select(index, &visible, m.control, m.shift);
                     }
+                    c.notify();
                 }),
             )
             .on_click(cx.listener(move |s, e: &ClickEvent, _, c| {
-                if e.click_count() == 2 {
+                if e.click_count() == 2 && !e.modifiers().control && !e.modifiers().shift {
                     s.open_entry(id, a.clone())
                 }
                 c.notify()
@@ -822,9 +983,16 @@ impl Rusth {
                     c.stop_propagation();
                     w.focus(&s.file_focus, c);
                     if let Some(t) = s.tab(id) {
-                        t.selected = index
+                        if !t.selection.indices.contains(&index) {
+                            t.selection.single(index);
+                        }
                     }
-                    s.popup = Some((Popup::Entry(b.clone()), e.position));
+                    let menu = if s.selected_files(c).len() > 1 {
+                        Popup::Selection
+                    } else {
+                        Popup::Entry(b.clone())
+                    };
+                    s.popup = Some((menu, MenuAnchor::Pointer(e.position)));
                     c.notify()
                 }),
             )
@@ -930,18 +1098,12 @@ impl Rusth {
                         .size(px(26.)),
                     )
                 })
-                .child(
-                    self.ib(
-                        cx,
-                        "更多命令操作",
-                        "ellipsis",
-                        false,
-                        move |a, w, _| {
-                            a.popup = Some((Popup::Command(menu.to_string()), w.mouse_position()));
-                        },
-                    )
-                    .size(px(26.)),
-                );
+                .child(self.menu_button(
+                    cx,
+                    "更多命令操作",
+                    "ellipsis",
+                    Popup::Command(menu.to_string()),
+                ));
             list = list.child(
                 row()
                     .id(("command", i))
@@ -954,7 +1116,10 @@ impl Rusth {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |a, e: &MouseDownEvent, _, c| {
-                            a.popup = Some((Popup::Command(cmd.to_string()), e.position));
+                            a.popup = Some((
+                                Popup::Command(cmd.to_string()),
+                                MenuAnchor::Pointer(e.position),
+                            ));
                             c.stop_propagation();
                             c.notify();
                         }),
@@ -996,6 +1161,32 @@ impl Rusth {
                     .collect()
             })
             .unwrap_or_default()
+    }
+    fn selected_files(&self, cx: &App) -> Vec<RemoteEntry> {
+        let Some(t) = self.current().filter(|t| !t.changing_directory()) else {
+            return vec![];
+        };
+        self.visible_files(cx)
+            .into_iter()
+            .filter(|i| t.selection.indices.contains(i))
+            .map(|i| t.files[i].clone())
+            .collect()
+    }
+    pub(super) fn download_selected(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.download_entries(self.active, self.selected_files(cx));
+    }
+    pub(super) fn copy_selected(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let paths = self
+            .selected_files(cx)
+            .into_iter()
+            .map(|e| e.path)
+            .collect::<Vec<_>>();
+        if !paths.is_empty() {
+            self.copy(paths.join("\r\n"), cx);
+        }
+    }
+    pub(super) fn delete_selected(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.inspect_entries(self.active, self.selected_files(cx), true);
     }
     pub(super) fn toggle_filter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.filter_open = !self.filter_open;
@@ -1089,12 +1280,13 @@ impl Rusth {
     pub(super) fn file_key(
         &mut self,
         key: &str,
-        ctrl: bool,
+        modifiers: Modifiers,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(t) = self.current() else { return };
         let id = t.id;
+        let ctrl = modifiers.control;
         if self.prefs.commands {
             match key {
                 "f" if ctrl => self.toggle_filter(w, cx),
@@ -1103,16 +1295,37 @@ impl Rusth {
             }
             return;
         }
+        if modifiers.alt && matches!(key, "left" | "right") {
+            self.history(
+                id,
+                if key == "left" {
+                    Navigate::Back
+                } else {
+                    Navigate::Forward
+                },
+            );
+            return;
+        }
+        if key == "escape" && t.listing.is_some() {
+            self.cancel_listing(id);
+            return;
+        }
+        if t.changing_directory() && !matches!(key, "l" | "f" | "escape") {
+            return;
+        }
         // The backing selection can survive a filter change. Never invoke a file
         // operation on an item that is no longer in the displayed list.
         let list = self.visible_files(cx);
-        let selected = t
-            .selected
-            .filter(|i| list.contains(i))
-            .and_then(|i| t.files.get(i).cloned());
+        let mut selected = list.iter().filter(|i| t.selection.indices.contains(i));
+        let single = selected
+            .next()
+            .filter(|_| selected.next().is_none())
+            .map(|&i| t.files[i].clone());
         match key {
+            "a" if ctrl => self.tab(id).unwrap().selection.all(&list),
+            "c" if ctrl => self.copy_selected(w, cx),
             "up" | "down" | "home" | "end" => {
-                let idx = list.iter().position(|i| Some(*i) == t.selected);
+                let idx = list.iter().position(|i| Some(*i) == t.selection.cursor);
                 let i = match key {
                     "home" => 0,
                     "end" => list.len().saturating_sub(1),
@@ -1122,25 +1335,26 @@ impl Rusth {
                 if !list.is_empty() {
                     t.scroll.scroll_to_item(i + 1, ScrollStrategy::Nearest);
                 }
-                self.tab(id).unwrap().selected = list.get(i).copied()
+                if let Some(index) = list.get(i) {
+                    self.tab(id)
+                        .unwrap()
+                        .selection
+                        .select(*index, &list, false, modifiers.shift);
+                }
             }
             "enter" => {
-                if let Some(e) = selected {
+                if let Some(e) = single {
                     self.open_entry(id, e)
                 }
             }
             "f2" => {
-                if let Some(e) = selected {
+                if let Some(e) = single {
                     self.show(Modal::Name(id, Some(e.path)), w, cx)
                 }
             }
             "f5" => self.refresh_files(id),
             "f7" => self.show(Modal::Name(id, None), w, cx),
-            "delete" => {
-                if let Some(e) = selected {
-                    self.inspect(id, e, true)
-                }
-            }
+            "delete" => self.delete_selected(w, cx),
             "backspace" => self.up(),
             "d" if ctrl => self.favorite(),
             "l" if ctrl => self.edit_path(w, cx),
@@ -1149,6 +1363,10 @@ impl Rusth {
                 Ok(paths) => self.upload(paths.into_iter().map(PathBuf::from).collect(), w, cx),
                 Err(e) => self.error(e.to_string()),
             },
+            "escape" if t.tasks_open => self.tab(id).unwrap().tasks_open = false,
+            "escape" if t.selection.indices.len() > 1 => {
+                self.tab(id).unwrap().selection = Selection::default()
+            }
             "escape" => {
                 if let Some(job) = &t.job {
                     if job.op.cancellable() {

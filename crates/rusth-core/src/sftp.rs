@@ -46,8 +46,23 @@ pub async fn list_remote(
     sftp: &russh_sftp::client::SftpSession,
     path: &str,
 ) -> Result<Vec<RemoteEntry>> {
+    list_remote_cancellable(sftp, path, &new_cancel_flag()).await
+}
+
+pub async fn list_remote_cancellable(
+    sftp: &SftpSession,
+    path: &str,
+    cancel: &CancelFlag,
+) -> Result<Vec<RemoteEntry>> {
+    if cancel_requested(cancel) {
+        return Err(CoreError::Cancelled);
+    }
+    // read_dir owns the server handle until it sends CLOSE. Never drop it mid-read.
     let mut entries = Vec::new();
     for entry in sftp.read_dir(path).await? {
+        if cancel_requested(cancel) {
+            return Err(CoreError::Cancelled);
+        }
         let metadata = entry.metadata();
         let file_type = entry.file_type();
         entries.push(RemoteEntry {
@@ -60,7 +75,10 @@ pub async fn list_remote(
             permissions: metadata.permissions().to_string(),
         });
     }
-    resolve_links(sftp, &mut entries).await;
+    resolve_links(sftp, &mut entries, cancel).await;
+    if cancel_requested(cancel) {
+        return Err(CoreError::Cancelled);
+    }
     entries.sort_by(|left, right| {
         right
             .kind
@@ -75,11 +93,18 @@ pub async fn list_remote(
 /// file that cannot be entered. Explorer shows a link as its target, so follow
 /// every link; a broken link stays in the listing as a link. This costs one
 /// extra request per link, and links are rare in a single directory.
-async fn resolve_links(sftp: &russh_sftp::client::SftpSession, entries: &mut [RemoteEntry]) {
+async fn resolve_links(
+    sftp: &russh_sftp::client::SftpSession,
+    entries: &mut [RemoteEntry],
+    cancel: &CancelFlag,
+) {
     for entry in entries
         .iter_mut()
         .filter(|entry| entry.kind == RemoteEntryKind::Symlink)
     {
+        if cancel_requested(cancel) {
+            break;
+        }
         // A broken link keeps its own kind so it stays visible in the listing.
         let Ok(target) = sftp.metadata(&entry.path).await else {
             continue;
@@ -169,55 +194,85 @@ pub async fn upload(
     if cancel_requested(cancel) {
         return Err(CoreError::Cancelled);
     }
-    if !overwrite && sftp.try_exists(remote_path).await? {
-        return Err(CoreError::Channel("远程文件已存在".into()));
-    }
+    let original = if sftp.try_exists(remote_path).await? {
+        if !overwrite {
+            return Err(CoreError::Channel("远程文件已存在".into()));
+        }
+        let attrs = sftp.symlink_metadata(remote_path).await?;
+        if attrs.file_type() != FileType::File {
+            return Err(CoreError::Channel("只能覆盖普通文件".into()));
+        }
+        Some(attrs)
+    } else {
+        None
+    };
     let total = tokio::fs::metadata(local_path).await?.len();
     let transfer_id = uuid::Uuid::new_v4().to_string();
     let mut source = tokio::fs::File::open(local_path).await?;
-    let mut flags = OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE;
-    if !overwrite {
-        flags |= OpenFlags::EXCLUDE;
+    // Overwriting in place would destroy the original even on cancellation.
+    let staged = original.as_ref().map(|_| {
+        remote_join(
+            &remote_parent(remote_path),
+            &format!(".rusth-upload-{transfer_id}"),
+        )
+    });
+    let output = staged.as_deref().unwrap_or(remote_path);
+    let mut destination = sftp
+        .open_with_flags_and_attributes(
+            output,
+            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+            FileAttributes {
+                permissions: original.as_ref().map(|_| 0o600),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let copy = async {
+        let mut transferred = 0;
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            if cancel_requested(cancel) {
+                return Err(CoreError::Cancelled);
+            }
+            let count = source.read(&mut buffer).await?;
+            if count == 0 {
+                break;
+            }
+            destination.write_all(&buffer[..count]).await?;
+            transferred += count as u64;
+            progress(TransferProgress {
+                transfer_id: transfer_id.clone(),
+                kind: TransferKind::Upload,
+                file_name: local_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                transferred,
+                total,
+            });
+        }
+        destination.flush().await?;
+        Ok::<_, CoreError>(())
     }
-    let mut destination = sftp.open_with_flags(remote_path, flags).await?;
-    let progress = Arc::new(progress);
-    let mut transferred = 0;
-    let mut buffer = vec![0; 64 * 1024];
-    let mut stopped = false;
-    loop {
+    .await;
+    let closed = destination.close().await;
+    let result = async {
+        copy?;
+        closed?;
         if cancel_requested(cancel) {
-            stopped = true;
-            break;
+            return Err(CoreError::Cancelled);
         }
-        let count = source.read(&mut buffer).await?;
-        if count == 0 {
-            break;
+        if let Some(attrs) = original {
+            publish_upload(sftp, output, remote_path, remote_path, &attrs, cancel).await?;
         }
-        destination.write_all(&buffer[..count]).await?;
-        transferred += count as u64;
-        progress(TransferProgress {
-            transfer_id: transfer_id.clone(),
-            kind: TransferKind::Upload,
-            file_name: local_path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            transferred,
-            total,
-        });
+        Ok(())
     }
-    if stopped {
-        // Close before removing: the server will not delete a file a handle is
-        // still open on. Both are best effort — the cancel wins either way.
-        let _ = destination.flush().await;
-        let _ = destination.close().await;
-        let _ = sftp.remove_file(remote_path).await;
-        return Err(CoreError::Cancelled);
+    .await;
+    if result.is_err() {
+        let _ = sftp.remove_file(output).await;
     }
-    destination.flush().await?;
-    destination.close().await?;
-    Ok(())
+    result
 }
 
 struct UploadPlanEntry {
@@ -408,6 +463,7 @@ pub async fn upload_batch(
     }
 
     let planned_files = plan.iter().filter(|entry| !entry.directory).count();
+    let planned_bytes = plan.iter().map(|e| e.size).sum();
     let emit_progress = Arc::new(emit_progress);
     let mut file_index = 0;
     // What actually landed, rather than what the plan intended.
@@ -439,8 +495,8 @@ pub async fn upload_batch(
                     file_name: display_name.clone(),
                     file_index: current_index,
                     file_count: current_count,
-                    transferred: progress.transferred,
-                    total: progress.total,
+                    transferred: uploaded_bytes + progress.transferred,
+                    total: planned_bytes,
                 });
             },
         )
@@ -460,6 +516,35 @@ pub async fn upload_batch(
         total_bytes: uploaded_bytes,
         cancelled: false,
     })
+}
+
+pub fn validate_download_name(name: &str) -> std::result::Result<(), String> {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "NUL" | "AUX" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
+    if reserved
+        || name.is_empty()
+        || name.ends_with([' ', '.'])
+        || name.chars().any(|c| c < ' ' || r#"\/:*?"<>|"#.contains(c))
+    {
+        return Err(format!("Windows 无法创建名称「{name}」"));
+    }
+    Ok(())
 }
 
 const LOCAL_DOWNLOAD_CONFLICT: &str = "本地文件已存在";
@@ -490,6 +575,25 @@ pub async fn download(
     overwrite: bool,
     progress: impl Fn(TransferProgress) + Send + Sync + 'static,
 ) -> Result<()> {
+    download_cancellable(
+        sftp,
+        remote_path,
+        local_path,
+        overwrite,
+        &new_cancel_flag(),
+        progress,
+    )
+    .await
+}
+
+async fn download_cancellable(
+    sftp: &SftpSession,
+    remote_path: &str,
+    local_path: &Path,
+    overwrite: bool,
+    cancel: &CancelFlag,
+    progress: impl Fn(TransferProgress) + Send + Sync + 'static,
+) -> Result<()> {
     check_download_target(local_path, false, overwrite).await?;
     let expected_size = sftp.metadata(remote_path).await?.size;
     let mut source = sftp.open(remote_path).await?;
@@ -507,6 +611,9 @@ pub async fn download(
     let mut transferred = 0;
     let mut buffer = vec![0; 64 * 1024];
     loop {
+        if cancel_requested(cancel) {
+            return Err(CoreError::Cancelled);
+        }
         let count = source.read(&mut buffer).await?;
         if count == 0 {
             break;
@@ -531,6 +638,9 @@ pub async fn download(
     drop(destination);
     source.close().await?;
 
+    if cancel_requested(cancel) {
+        return Err(CoreError::Cancelled);
+    }
     // Publish only after both sides finish. The temporary path also cleans up
     // when an operation returns early or its future is dropped.
     if overwrite {
@@ -611,40 +721,15 @@ pub async fn replace_edited_file(
         }
         closed?;
 
-        let staged_metadata = sftp.metadata(staged.as_str()).await?;
-        let preserve_owner = original.uid.is_some()
-            && original.gid.is_some()
-            && (original.uid != staged_metadata.uid || original.gid != staged_metadata.gid);
-        sftp.set_metadata(
-            staged.as_str(),
-            FileAttributes {
-                permissions: original.permissions.map(|mode| mode & 0o7777),
-                uid: original.uid.filter(|_| preserve_owner),
-                gid: original.gid.filter(|_| preserve_owner),
-                ..Default::default()
-            },
+        publish_upload(
+            sftp,
+            &staged,
+            opened_path,
+            target,
+            &original,
+            &new_cancel_flag(),
         )
         .await?;
-
-        let latest = sftp.symlink_metadata(target).await?;
-        if latest.file_type() != FileType::File
-            || latest.mtime != original.mtime
-            || latest.size != original.size
-            || latest.permissions != original.permissions
-            || latest.uid != original.uid
-            || latest.gid != original.gid
-            || sftp.canonicalize(opened_path).await? != target
-        {
-            return Err(conflict());
-        }
-
-        if !sftp.posix_rename(staged.as_str(), target).await? {
-            sftp.rename(staged.as_str(), target)
-                .await
-                .map_err(|error| {
-                    CoreError::Channel(format!("服务器无法替换远程文件，本地副本已保留：{error}"))
-                })?;
-        }
         Ok(())
     }
     .await;
@@ -652,6 +737,52 @@ pub async fn replace_edited_file(
         let _ = sftp.remove_file(staged.as_str()).await;
     }
     result
+}
+
+async fn publish_upload(
+    sftp: &SftpSession,
+    staged: &str,
+    opened_path: &str,
+    target: &str,
+    original: &FileAttributes,
+    cancel: &CancelFlag,
+) -> Result<()> {
+    let staged_metadata = sftp.metadata(staged).await?;
+    let preserve_owner = original.uid.is_some()
+        && original.gid.is_some()
+        && (original.uid != staged_metadata.uid || original.gid != staged_metadata.gid);
+    sftp.set_metadata(
+        staged,
+        FileAttributes {
+            permissions: original.permissions.map(|mode| mode & 0o7777),
+            uid: original.uid.filter(|_| preserve_owner),
+            gid: original.gid.filter(|_| preserve_owner),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    let latest = sftp.symlink_metadata(target).await?;
+    if latest.file_type() != FileType::File
+        || latest.mtime != original.mtime
+        || latest.size != original.size
+        || latest.permissions != original.permissions
+        || latest.uid != original.uid
+        || latest.gid != original.gid
+        || (opened_path != target && sftp.canonicalize(opened_path).await? != target)
+    {
+        return Err(CoreError::Channel("远程文件已更改，请刷新后重试".into()));
+    }
+
+    if cancel_requested(cancel) {
+        return Err(CoreError::Cancelled);
+    }
+    if !sftp.posix_rename(staged, target).await? {
+        sftp.rename(staged, target).await.map_err(|error| {
+            CoreError::Channel(format!("服务器无法替换远程文件，本地副本已保留：{error}"))
+        })?;
+    }
+    Ok(())
 }
 
 struct DownloadPlanEntry {
@@ -669,8 +800,12 @@ async fn collect_download_plan(
     local_path: PathBuf,
     display_name: String,
     overwrite: bool,
+    cancel: &CancelFlag,
     plan: &mut Vec<DownloadPlanEntry>,
 ) -> Result<()> {
+    if cancel_requested(cancel) {
+        return Err(CoreError::Cancelled);
+    }
     let metadata = sftp.metadata(&remote_path).await?;
     match metadata.file_type() {
         FileType::Dir => {
@@ -688,12 +823,15 @@ async fn collect_download_plan(
             }
             children.sort_by_key(|left| left.to_lowercase());
             for name in children {
+                #[cfg(windows)]
+                validate_download_name(&name).map_err(CoreError::Channel)?;
                 Box::pin(collect_download_plan(
                     sftp,
                     remote_join(&remote_path, &name),
                     local_path.join(&name),
                     format!("{display_name}/{name}"),
                     overwrite,
+                    cancel,
                     plan,
                 ))
                 .await?;
@@ -721,6 +859,15 @@ pub async fn download_batch(
     items: &[DownloadItem],
     emit_progress: impl Fn(DownloadBatchProgress) + Send + Sync + 'static,
 ) -> Result<DownloadBatchResult> {
+    download_batch_cancellable(sftp, items, &new_cancel_flag(), emit_progress).await
+}
+
+pub async fn download_batch_cancellable(
+    sftp: &SftpSession,
+    items: &[DownloadItem],
+    cancel: &CancelFlag,
+    emit_progress: impl Fn(DownloadBatchProgress) + Send + Sync + 'static,
+) -> Result<DownloadBatchResult> {
     let mut plan = Vec::new();
     for item in items {
         let local_path = PathBuf::from(&item.local_path);
@@ -735,13 +882,26 @@ pub async fn download_batch(
             local_path,
             display_name,
             item.overwrite,
+            cancel,
             &mut plan,
         )
         .await?;
     }
 
     // Resolve existing conflicts before creating any directories or files.
+    #[cfg(windows)]
+    let mut targets = std::collections::HashSet::new();
     for entry in &plan {
+        if cancel_requested(cancel) {
+            return Err(CoreError::Cancelled);
+        }
+        #[cfg(windows)]
+        if !targets.insert(entry.local_path.to_string_lossy().to_uppercase()) {
+            return Err(CoreError::Channel(format!(
+                "多个远程项目对应同一本地路径：{}",
+                entry.local_path.display()
+            )));
+        }
         check_download_target(&entry.local_path, entry.directory, entry.overwrite).await?;
     }
 
@@ -750,7 +910,11 @@ pub async fn download_batch(
     let emit_progress = Arc::new(emit_progress);
     let mut file_index = 0;
 
+    let mut completed_bytes = 0;
     for entry in plan {
+        if cancel_requested(cancel) {
+            return Err(CoreError::Cancelled);
+        }
         if entry.directory {
             tokio::fs::create_dir_all(&entry.local_path).await?;
             continue;
@@ -763,22 +927,27 @@ pub async fn download_batch(
         let current_index = file_index;
         let current_count = file_count;
         let emit_progress = emit_progress.clone();
-        let result = download(
+        let result = download_cancellable(
             sftp,
             &entry.remote_path,
             &entry.local_path,
             entry.overwrite,
+            cancel,
             move |progress| {
                 emit_progress(DownloadBatchProgress {
                     file_name: display_name.clone(),
                     file_index: current_index,
                     file_count: current_count,
-                    transferred: progress.transferred,
-                    total: progress.total,
+                    transferred: completed_bytes + progress.transferred,
+                    total: total_bytes,
                 });
             },
         )
         .await;
+        if let Err(CoreError::Cancelled) = result {
+            return Err(CoreError::Cancelled);
+        }
+        completed_bytes += entry.size;
         if let Err(error) = result {
             let message = if matches!(&error, CoreError::Channel(message) if message == LOCAL_DOWNLOAD_CONFLICT)
             {

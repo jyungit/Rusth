@@ -127,7 +127,7 @@ impl Trial {
     }
 }
 
-// Exercise the command panel using its actual hit targets at 960 x 640.
+// Exercise the sidebar using its actual hit targets at 960 x 640.
 fn panel_mouse(step: usize, w: &mut Window, cx: &mut App) {
     use MouseButton::{Left, Right};
     let (x, y, button) = match step {
@@ -139,6 +139,10 @@ fn panel_mouse(step: usize, w: &mut Window, cx: &mut App) {
         72 => (912., 135., Some(Left)),  // Send
         73 => (938., 135., Some(Left)),  // More
         75 => (638., 64., Some(Left)),   // File tab, shared width = 360
+        94 => (916., 555., Some(Left)),  // Undo batch deletion
+        98 => (917., 597., Some(Left)),  // Open task center
+        99 => (935., 430., Some(Left)),  // Retry download
+        102 => (913., 391., Some(Left)), // Clear ended tasks
         _ => return,
     };
     let position = point(px(x), px(y));
@@ -238,7 +242,7 @@ impl Rusth {
                         if advance {
                             eprintln!("WSL step {step} ok ({:?})", since.elapsed());
                             panel_mouse(step, w, c);
-                            if step == 82 {
+                            if step == 108 {
                                 fs::write(
                                     trial.root.join("PASSED"),
                                     format!(
@@ -287,7 +291,8 @@ impl Rusth {
         let screen = t.map(|s| s.term.screen()).unwrap_or_default();
         let prompt = t.is_some_and(|s| s.term.ready()) && screen.trim_end().ends_with('$');
         let demo = format!("{}/demo", run.home);
-        let idle = t.is_some_and(|s| s.job.is_none() && !s.loading && s.pending_cwd.is_none());
+        let idle =
+            t.is_some_and(|s| s.job.is_none() && s.listing.is_none() && s.pending_cwd.is_none());
         let has = |name: &str| t.is_some_and(|s| s.files.iter().any(|e| e.name == name));
         match step {
             0 => {
@@ -361,11 +366,11 @@ impl Rusth {
                 wait!(prompt && screen.contains(&run.hash));
                 self.job(
                     id,
-                    Job::Download(DownloadItem {
+                    Job::Download(vec![DownloadItem {
                         remote_path: format!("{demo}/数据 sample.bin"),
                         local_path: run.root.join("return.bin").to_string_lossy().into_owned(),
                         overwrite: false,
-                    }),
+                    }]),
                 );
             }
             13 => {
@@ -568,11 +573,11 @@ impl Rusth {
                 wait!(prompt && idle && t.unwrap().path == demo);
                 self.job(
                     id,
-                    Job::Download(DownloadItem {
+                    Job::Download(vec![DownloadItem {
                         remote_path: format!("{demo}/note.txt"),
                         local_path: run.root.join("vim-note.txt").to_string_lossy().into_owned(),
                         overwrite: false,
-                    }),
+                    }]),
                 );
             }
             52 => {
@@ -728,13 +733,14 @@ impl Rusth {
                 wait!(!self.prefs.commands && t.unwrap().term.size().0 == 77);
                 assert_eq!(self.prefs.sidebar_width(), 360.);
                 let t = self.tab(id).unwrap();
-                t.selected = Some(t.files.iter().position(|e| e.name == "note.txt").unwrap());
+                t.selection
+                    .single(t.files.iter().position(|e| e.name == "note.txt").unwrap());
                 self.refresh_files(id);
             }
             77 => {
                 wait!(idle);
                 let t = t.unwrap();
-                assert_eq!(t.files[t.selected.unwrap()].name, "note.txt");
+                assert_eq!(t.files[t.selection.cursor.unwrap()].name, "note.txt");
                 self.toggle_filter(w, c);
                 self.filter.update(c, |f, c| f.set("no-match-test", c));
                 w.focus(&self.file_focus, c);
@@ -753,7 +759,7 @@ impl Rusth {
             81 => {
                 assert!(self.file_focus.is_focused(w));
                 let t = t.unwrap();
-                assert_eq!(t.files[t.selected.unwrap()].name, "hello.py");
+                assert_eq!(t.files[t.selection.cursor.unwrap()].name, "hello.py");
                 key = Some("f2");
             }
             82 => {
@@ -762,6 +768,236 @@ impl Rusth {
                 );
                 self.cancel_modal(w, c);
                 self.toggle_filter(w, c);
+            }
+            83 => {
+                wait!(idle && prompt && t.unwrap().path == demo);
+                self.browse(id, format!("{demo}/中文 目录"));
+            }
+            84 => {
+                wait!(idle && t.unwrap().path.ends_with("/中文 目录"));
+                self.send("printf new > batch-cache.txt\r");
+            }
+            85 => {
+                wait!(prompt && screen.contains("batch-cache.txt"));
+                w.focus(&self.file_focus, c);
+                self.history(id, Navigate::Back);
+                let tab = self.current().unwrap();
+                assert_eq!(tab.path, demo);
+                assert!(tab.listing.as_ref().unwrap().cached);
+                assert!(!tab.files.iter().any(|e| e.name == "batch-cache.txt"));
+                capture = Some("cached");
+            }
+            86 => {
+                wait!(idle && has("batch-cache.txt"));
+                key = Some("alt-right");
+            }
+            87 => {
+                wait!(idle && t.unwrap().path.ends_with("/中文 目录"));
+                self.follow_terminal();
+                assert_eq!(self.current().unwrap().path, demo);
+            }
+            88 => {
+                wait!(idle && t.unwrap().at_terminal_directory());
+                self.browse(id, format!("{demo}/does-not-exist"));
+                let tab = self.current().unwrap();
+                let seq = tab.seq;
+                let flag = tab.listing.as_ref().unwrap().cancel.clone();
+                self.cancel_listing(id);
+                assert!(flag.load(Ordering::Acquire));
+                self.receive(Msg::List(id, seq, Ok(("/stale".into(), vec![]))), w, c);
+                assert_eq!(self.current().unwrap().path, demo);
+                self.refresh_files(id);
+                key = Some("escape");
+            }
+            89 => {
+                assert!(idle && t.unwrap().fs_error.is_none());
+                fs::write(run.root.join("batch-test.txt"), b"local").unwrap();
+                self.upload(vec![run.root.join("batch-test.txt")], w, c);
+            }
+            90 => {
+                wait!(idle && has("batch-test.txt"));
+                self.toggle_filter(w, c);
+                self.filter.update(c, |f, c| f.set("batch-", c));
+                w.focus(&self.file_focus, c);
+                key = Some("ctrl-a");
+            }
+            91 => {
+                assert_eq!(t.unwrap().selection.indices.len(), 2);
+                self.refresh_files(id);
+                capture = Some("multi-select");
+            }
+            92 => {
+                wait!(idle);
+                let tab = t.unwrap();
+                let items: Vec<_> = tab
+                    .selection
+                    .indices
+                    .iter()
+                    .map(|&i| {
+                        let e = &tab.files[i];
+                        assert!(e.name.starts_with("batch-"));
+                        DownloadItem {
+                            remote_path: e.path.clone(),
+                            local_path: run
+                                .root
+                                .join(format!("return-{}", e.name))
+                                .to_string_lossy()
+                                .into_owned(),
+                            overwrite: false,
+                        }
+                    })
+                    .collect();
+                assert_eq!(items.len(), 2);
+                self.receive(Msg::Transfer(id, Job::Download(items)), w, c);
+            }
+            93 => {
+                wait!(idle);
+                assert_eq!(
+                    fs::read(run.root.join("return-batch-cache.txt")).unwrap(),
+                    b"new"
+                );
+                assert_eq!(
+                    fs::read(run.root.join("return-batch-test.txt")).unwrap(),
+                    b"local"
+                );
+                self.prefs.undo = 5;
+                key = Some("delete");
+            }
+            94 => {
+                wait!(
+                    matches!(&self.modal,Some(Modal::Confirm(_,Job::Delete(paths,2),_)) if paths.len() == 2)
+                );
+                self.confirm(false, w, c);
+                assert!(self
+                    .current()
+                    .unwrap()
+                    .locked(&format!("{demo}/batch-test.txt")));
+                assert!(self
+                    .current()
+                    .unwrap()
+                    .locked(&format!("{demo}/batch-cache.txt")));
+                capture = Some("batch-undo");
+            }
+            95 => {
+                wait!(t.unwrap().pending.is_none());
+                self.prefs.undo = 0;
+                self.delete_selected(w, c);
+            }
+            96 => {
+                wait!(
+                    matches!(&self.modal,Some(Modal::Confirm(_,Job::Delete(paths,2),_)) if paths.len()==2)
+                );
+                self.confirm(false, w, c);
+            }
+            97 => {
+                wait!(idle && !has("batch-test.txt") && !has("batch-cache.txt"));
+                assert!(
+                    has("hello.py") && has("欢迎.txt") && t.unwrap().selection.indices.is_empty()
+                );
+                self.toggle_filter(w, c);
+                self.job(
+                    id,
+                    Job::Download(vec![DownloadItem {
+                        remote_path: format!("{demo}/batch-retry.txt"),
+                        local_path: run.root.join("retry.txt").to_string_lossy().into_owned(),
+                        overwrite: false,
+                    }]),
+                );
+            }
+            98 => {
+                wait!(idle);
+                let task = t.unwrap().tasks.front().unwrap();
+                assert!(task.result.is_err() && task.retry.is_some());
+                self.send("printf retry > batch-retry.txt\r");
+            }
+            99 => {
+                wait!(prompt && screen.contains("batch-retry.txt") && t.unwrap().tasks_open);
+                capture = Some("task-center");
+                fs::write(run.root.join("retry.txt"), b"previous").unwrap();
+            }
+            100 => {
+                assert!(matches!(
+                    self.modal,
+                    Some(Modal::Confirm(_, Job::Download(_), _))
+                ));
+                assert_eq!(fs::read(run.root.join("retry.txt")).unwrap(), b"previous");
+                self.confirm(false, w, c);
+            }
+            101 => {
+                wait!(idle);
+                assert_eq!(fs::read(run.root.join("retry.txt")).unwrap(), b"retry");
+                assert!(matches!(
+                    t.unwrap().tasks[0].result,
+                    Ok(Completion::Finished(_))
+                ));
+                self.job(
+                    id,
+                    Job::Download(vec![DownloadItem {
+                        remote_path: format!("{demo}/batch-retry.txt"),
+                        local_path: run.root.join("cancel.txt").to_string_lossy().into_owned(),
+                        overwrite: false,
+                    }]),
+                );
+                self.current()
+                    .unwrap()
+                    .job
+                    .as_ref()
+                    .unwrap()
+                    .cancel
+                    .store(true, Ordering::Release);
+            }
+            102 => {
+                wait!(idle);
+                assert!(matches!(
+                    t.unwrap().tasks[0].result,
+                    Ok(Completion::Cancelled(_))
+                ));
+                assert!(!run.root.join("cancel.txt").exists());
+                capture = Some("task-results");
+            }
+            103 => {
+                assert!(t.unwrap().tasks.is_empty());
+                self.send("test ! -e batch-test.txt && test ! -e batch-cache.txt && echo BATCH-$((1+2))\r");
+            }
+            104 => {
+                wait!(prompt && screen.lines().any(|line| line == "BATCH-3"));
+                self.refresh_files(id);
+            }
+            105 => {
+                wait!(idle && has("batch-retry.txt"));
+                assert!(t.unwrap().at_terminal_directory());
+                self.send("chmod 640 batch-retry.txt && echo MODE-$((3+3))\r");
+            }
+            106 => {
+                wait!(prompt && screen.lines().any(|line| line == "MODE-6"));
+                let local = run.root.join("batch-retry.txt");
+                fs::write(&local, b"updated").unwrap();
+                self.upload(vec![local], w, c);
+                assert!(matches!(
+                    self.modal,
+                    Some(Modal::Confirm(_, Job::Upload(_), _))
+                ));
+                self.confirm(false, w, c);
+            }
+            107 => {
+                wait!(idle);
+                assert!(matches!(
+                    t.unwrap().tasks[0].result,
+                    Ok(Completion::Finished(_))
+                ));
+                self.send("stat -c '%a %s' batch-retry.txt; cat batch-retry.txt; echo\r");
+            }
+            108 => {
+                wait!(
+                    prompt
+                        && screen.lines().any(|line| line == "640 7")
+                        && screen.lines().any(|line| line == "updated")
+                );
+                assert!(!t
+                    .unwrap()
+                    .files
+                    .iter()
+                    .any(|file| file.name.starts_with(".rusth-upload-")));
             }
             _ => unreachable!(),
         }

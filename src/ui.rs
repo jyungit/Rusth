@@ -3,10 +3,11 @@ use crate::{
     input::TextInput,
     local_edits::PendingLocalEdit,
     prefs::{self, Prefs},
-    service::{AppState, Id, Job, Msg},
+    service::{AppState, Completion, Id, Inspection, Job, Msg},
     terminal::Terminal,
 };
 use async_channel::Sender;
+use files::{DirectoryHistory, Listing, Navigate, Selection};
 use gpui::{prelude::*, *};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rusth_core::{
@@ -90,12 +91,24 @@ impl Palette {
         }
     }
 }
+struct TaskRecord {
+    title: String,
+    started: chrono::DateTime<chrono::Local>,
+    result: Result<Completion, String>,
+    retry: Option<Job>,
+}
 struct RunningJob {
+    started: chrono::DateTime<chrono::Local>,
     op: Job,
     cancel: sftp::CancelFlag,
     status: String,
     percent: Option<u64>,
     flow: Option<(motion::Flow, Instant)>,
+}
+struct PendingCwd {
+    path: String,
+    // A manual browse after this point takes priority over the shell's delayed reply.
+    listing_seq: u64,
 }
 struct Session {
     id: Id,
@@ -114,14 +127,19 @@ struct Session {
     path: String,
     seq: u64,
     shell_seq: u64,
-    pending_cwd: Option<String>,
-    files: Vec<RemoteEntry>,
-    selected: Option<usize>,
-    loading: bool,
+    pending_cwd: Option<PendingCwd>,
+    files: Arc<[RemoteEntry]>,
+    selection: Selection,
+    directories: DirectoryHistory,
+    listing: Option<Listing>,
+    inspection_seq: u64,
+    inspecting: Option<(String, bool)>,
     refresh_after_list: bool,
-    fs_error: Option<String>,
+    fs_error: Option<(String, String, Navigate)>,
     edits: Vec<PendingLocalEdit>,
     job: Option<RunningJob>,
+    tasks: std::collections::VecDeque<TaskRecord>,
+    tasks_open: bool,
     pending: Option<(Job, Instant, String)>,
     scroll: UniformListScrollHandle,
 }
@@ -129,8 +147,50 @@ impl Session {
     fn host(&self) -> String {
         format!("{}@{}:{}", self.c.username, self.c.host, self.c.port)
     }
+    fn changing_directory(&self) -> bool {
+        self.listing
+            .as_ref()
+            .is_some_and(|target| target.path != self.path)
+    }
+    fn at_terminal_directory(&self) -> bool {
+        self.path == self.cwd && !self.changing_directory() && self.pending_cwd.is_none()
+    }
+    fn file_activity(&self, follow: bool) -> Option<String> {
+        if let Some((path, delete)) = &self.inspecting {
+            let verb = if *delete {
+                "正在统计待删除项"
+            } else {
+                "正在读取属性"
+            };
+            return Some(format!(
+                "{verb} · {}",
+                path.rsplit('/').next().unwrap_or(path)
+            ));
+        }
+        if let Some(list) = &self.listing {
+            let target = &list.path;
+            return Some(if target == "." && self.path.is_empty() {
+                "正在读取远程目录…".into()
+            } else if list.cached {
+                "已显示缓存，正在刷新…".into()
+            } else if target == &self.path {
+                "正在刷新当前目录…".into()
+            } else {
+                format!(
+                    "正在打开 {}…",
+                    target.rsplit('/').find(|v| !v.is_empty()).unwrap_or("/")
+                )
+            });
+        }
+        (follow
+            && self
+                .pending_cwd
+                .as_ref()
+                .is_some_and(|pending| pending.listing_seq == self.seq))
+        .then(|| "正在确认终端目录…".into())
+    }
     fn locked(&self, path: &str) -> bool {
-        matches!(&self.pending,Some((Job::Delete(s,_),_,_)) if path==s||path.starts_with(&format!("{s}/")))
+        matches!(&self.pending,Some((Job::Delete(paths,_),_,_)) if paths.iter().any(|s| path==s||path.starts_with(&format!("{s}/"))))
     }
     fn new(id: Id, c: ConnectionInfo, secret: Option<String>) -> Self {
         Self {
@@ -151,13 +211,18 @@ impl Session {
             seq: 0,
             shell_seq: 0,
             pending_cwd: None,
-            files: vec![],
-            selected: None,
-            loading: false,
+            files: Arc::default(),
+            selection: Selection::default(),
+            directories: DirectoryHistory::default(),
+            listing: None,
+            inspection_seq: 0,
+            inspecting: None,
             refresh_after_list: false,
             fs_error: None,
             edits: vec![],
             job: None,
+            tasks: Default::default(),
+            tasks_open: false,
             pending: None,
             scroll: UniformListScrollHandle::new(),
         }
@@ -191,10 +256,16 @@ enum Popup {
     Add,
     Files,
     Entry(RemoteEntry),
+    Selection,
     Command(String),
     Card(ConnectionInfo),
     Terminal,
     Tab(Id),
+}
+#[derive(Clone, Copy)]
+enum MenuAnchor {
+    Pointer(Point<Pixels>),
+    Button(Bounds<Pixels>),
 }
 type Field = Entity<TextInput>;
 pub struct Rusth {
@@ -205,12 +276,13 @@ pub struct Rusth {
     focus: FocusHandle,
     file_focus: FocusHandle,
     tab_scroll: ScrollHandle,
+    vault_scroll: ScrollHandle,
     connections: Vec<ConnectionInfo>,
     sessions: Vec<Session>,
     active: Id,
     serial: Id,
     modal: Option<Modal>,
-    popup: Option<(Popup, Point<Pixels>)>,
+    popup: Option<(Popup, MenuAnchor)>,
     fields: Vec<Field>,
     query: Field,
     filter: Field,
@@ -229,7 +301,6 @@ pub struct Rusth {
     side_drag: bool,
     file_drag: Option<(Point<Pixels>, RemoteEntry)>,
     refresh: u8,
-    tip: Option<String>,
 }
 impl Rusth {
     fn field(cx: &mut Context<Self>, text: &str, hint: &str, masked: bool) -> Field {
@@ -336,6 +407,7 @@ impl Rusth {
             focus,
             file_focus: cx.focus_handle(),
             tab_scroll: ScrollHandle::new(),
+            vault_scroll: ScrollHandle::new(),
             connections,
             sessions: vec![],
             active: 0,
@@ -343,7 +415,7 @@ impl Rusth {
             modal: None,
             popup: None,
             fields: vec![],
-            query: Self::field(cx, "", "搜索名称、主机或用户名…", false),
+            query: Self::field(cx, "", "搜索名称、主机或用户名", false),
             filter: Self::field(cx, "", "搜索…", false),
             path_input: Self::field(cx, "", "输入路径…", false),
             editing_path: false,
@@ -360,7 +432,6 @@ impl Rusth {
             side_drag: false,
             file_drag: None,
             refresh: 0,
-            tip: None,
         }
     }
     fn current(&self) -> Option<&Session> {
@@ -399,8 +470,10 @@ impl Rusth {
 
 mod actions;
 mod controls;
+mod files;
 mod motion;
 mod panels;
+mod tasks;
 mod views;
 
 #[cfg(feature = "smoke")]

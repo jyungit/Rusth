@@ -109,7 +109,7 @@ impl Rusth {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |a, e: &MouseDownEvent, _, c| {
-                            a.popup = Some((Popup::Tab(id), e.position));
+                            a.popup = Some((Popup::Tab(id), MenuAnchor::Pointer(e.position)));
                             c.notify()
                         }),
                     )
@@ -180,15 +180,7 @@ impl Rusth {
                     ),
             )
             .child(tabs)
-            .child(self.ib(
-                cx,
-                "添加连接或会话",
-                "plus",
-                matches!(self.popup, Some((Popup::Add, _))),
-                |a, w, _| {
-                    a.popup = Some((Popup::Add, point(w.mouse_position().x - px(20.), px(42.))))
-                },
-            ))
+            .child(self.menu_button(cx, "添加连接或会话", "plus", Popup::Add))
             .child(
                 spacer()
                     .h_full()
@@ -203,18 +195,7 @@ impl Rusth {
                     |a, w, c| a.toggle_side(w, c),
                 ))
             })
-            .child(self.ib(
-                cx,
-                "设置",
-                "sliders-horizontal",
-                matches!(self.popup, Some((Popup::Settings, _))),
-                |a, w, _| {
-                    a.popup = Some((
-                        Popup::Settings,
-                        point(w.viewport_size().width - px(415.), px(42.)),
-                    ))
-                },
-            ))
+            .child(self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings))
             .child(divider())
             .child(self.ib(cx, "最小化", "minus", false, |_, w, _| {
                 w.minimize_window()
@@ -288,7 +269,8 @@ impl Rusth {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |a, e: &MouseDownEvent, _, c| {
-                            a.popup = Some((Popup::Card(copy.clone()), e.position));
+                            a.popup =
+                                Some((Popup::Card(copy.clone()), MenuAnchor::Pointer(e.position)));
                             c.notify()
                         }),
                     )
@@ -425,7 +407,98 @@ impl Rusth {
                     .child(label("新建连接", 13., p.dim)),
             )
         }
-        col().id("vault-scroll").size_full().items_center().overflow_y_scroll().pt(px(26.)).child(col().w(px(width)).gap(px(18.)).pb(px(40.)).child(row().items_end().child(col().gap(px(3.)).child(label("已保存的连接",15.,p.text).font_weight(FontWeight::SEMIBOLD)).child(label(format!("共 {} 台主机 · 双击卡片即可连接",self.connections.len()),12.,p.dim))).child(spacer()).child(row().w(px(270.)).gap(px(7.)).child(ico("search",15.,p.quiet)).child(self.field_box(&self.query,w,cx)))).child(grid).child(row().gap(px(7.)).mt(px(8.)).pt(px(14.)).border_t_1().border_color(rgb(p.line)).child(ico("shield-check",14.,p.quiet)).child(label("凭据使用当前 Windows 用户加密（DPAPI）；主机密钥会在身份验证前核对，并保存在本机。",12.,p.quiet)).child(spacer()).child(action(cx,"location",|a,_,c|c.reveal_path(&a.state.dir.join("connections.json"))).child(label("存储位置 ↗",12.,p.info)))))
+        let focused = self.query.read(cx).focus_handle.is_focused(w);
+        let summary = if filter.trim().is_empty() {
+            format!("共 {} 台主机 · 双击卡片即可连接", self.connections.len())
+        } else {
+            format!(
+                "匹配 {} 台主机，共 {} 台",
+                hosts.len(),
+                self.connections.len()
+            )
+        };
+        let search = row()
+            .id("vault-search")
+            .aria_label("搜索连接")
+            .w(px(320.))
+            .h(px(36.))
+            .pl(px(10.))
+            .pr(px(5.))
+            .gap(px(4.))
+            .rounded(px(7.))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(if focused { p.accent } else { p.line }))
+            .when(!focused, |v| v.hover(move |s| s.border_color(rgb(p.edge))))
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|a, _, w, c| {
+                    w.focus(&a.query.read(c).focus_handle.clone(), c);
+                    c.notify();
+                }),
+            )
+            .child(ico("search", 16., if focused { p.accent } else { p.dim }))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(self.query.clone()),
+            )
+            .when(!filter.is_empty(), |v| {
+                v.child(
+                    self.ib(cx, "清空搜索内容", "x", false, |a, w, c| {
+                        a.query.update(c, |f, c| f.set("", c));
+                        w.focus(&a.query.read(c).focus_handle.clone(), c);
+                    })
+                    .size(px(25.)),
+                )
+            })
+            .when(filter.is_empty() && !focused, |v| {
+                v.child(
+                    label("Ctrl+F", 11., p.dim)
+                        .flex_shrink_0()
+                        .px(px(5.))
+                        .mr(px(3.))
+                        .rounded(px(4.))
+                        .bg(rgb(p.raised)),
+                )
+            });
+        let heading = col()
+            .gap(px(3.))
+            .child(label("已保存的连接", 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(label(summary, 12., p.dim));
+        let footer = row()
+            .gap(px(7.))
+            .mt(px(8.))
+            .pt(px(14.))
+            .border_t_1()
+            .border_color(rgb(p.line))
+            .child(ico("shield-check", 14., p.quiet))
+            .child(label(
+                "凭据使用当前 Windows 用户加密（DPAPI）；主机密钥会在身份验证前核对，并保存在本机。",
+                12., p.quiet,
+            ))
+            .child(spacer())
+            .child(action(cx, "location", |a, _, c| c.reveal_path(&a.state.dir.join("connections.json")))
+                .child(label("存储位置 ↗", 12., p.info)));
+        col()
+            .id("vault-scroll")
+            .track_scroll(&self.vault_scroll)
+            .size_full()
+            .items_center()
+            .overflow_y_scroll()
+            .pt(px(26.))
+            .child(
+                col()
+                    .w(px(width))
+                    .gap(px(18.))
+                    .pb(px(40.))
+                    .child(row().justify_between().child(heading).child(search))
+                    .child(grid)
+                    .child(footer),
+            )
     }
     fn status(&self) -> Div {
         let p = self.p;
@@ -479,7 +552,6 @@ impl Rusth {
                 .child("│ 本地连接库")
         }
         bar.child(spacer())
-            .when_some(self.tip.clone(), |bar, tip| bar.child(tip))
             .child(concat!("UTF-8   │   Rusth v", env!("CARGO_PKG_VERSION")))
     }
     fn release(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -575,10 +647,19 @@ impl Rusth {
             cx.notify();
             return;
         }
+        if id == 0 && ctrl && key == "f" && !m.alt && !m.shift {
+            self.vault_scroll.set_offset(Point::default());
+            w.focus(&self.query.read(cx).focus_handle.clone(), cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.query.read(cx).focus_handle.is_focused(w) {
-            if key == "escape" {
+            if key == "escape" && !self.query.read(cx).composing() {
                 self.query.update(cx, |f, c| f.set("", c));
-                w.focus(&self.focus, cx)
+                w.focus(&self.focus, cx);
+                cx.stop_propagation();
+                cx.notify()
             }
             return;
         }
@@ -589,8 +670,11 @@ impl Rusth {
             match key {
                 "escape" => self.toggle_filter(w, cx),
                 "down" if !self.prefs.commands && !ctrl && !m.alt && !m.shift => {
-                    self.file_key("home", false, w, cx);
-                    if self.current().is_some_and(|s| s.selected.is_some()) {
+                    self.file_key("home", m, w, cx);
+                    if self
+                        .current()
+                        .is_some_and(|s| !s.selection.indices.is_empty())
+                    {
                         w.focus(&self.file_focus, cx);
                     }
                 }
@@ -630,7 +714,7 @@ impl Rusth {
         } else if ctrl && key == "w" && app_shortcuts {
             self.request_close(id, w, cx)
         } else if self.file_focus.is_focused(w) {
-            self.file_key(key, ctrl, w, cx)
+            self.file_key(key, m, w, cx)
         } else if self.focus.is_focused(w) {
             if let Some(t) = self.terminal() {
                 if !t.composition.is_empty() {
@@ -719,11 +803,7 @@ impl Render for Rusth {
             if !*err && !reduced && (2.95..3.2).contains(&age) && w.is_visible() {
                 w.request_animation_frame();
             }
-            let offset = if self.prefs.sidebar
-                && self
-                    .current()
-                    .is_some_and(|t| t.job.is_some() || t.pending.is_some() || !t.edits.is_empty())
-            {
+            let offset = if self.prefs.sidebar && self.current().is_some() {
                 18. + self
                     .prefs
                     .sidebar_width()

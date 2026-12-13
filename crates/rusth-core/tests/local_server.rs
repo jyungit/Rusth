@@ -672,6 +672,11 @@ async fn password_pty_and_sftp_round_trip() {
     {
         let batch_progress = batch_progress.lock().unwrap();
         assert_eq!(batch_progress.last().unwrap().file_count, 2);
+        assert_eq!(batch_progress.last().unwrap().transferred, 11);
+        assert!(batch_progress.iter().all(|event| event.total == 11));
+        assert!(batch_progress
+            .windows(2)
+            .all(|pair| pair[1].transferred >= pair[0].transferred));
         assert!(batch_progress
             .iter()
             .any(|progress| progress.file_name == "local-folder/nested/b.txt"));
@@ -705,6 +710,11 @@ async fn password_pty_and_sftp_round_trip() {
     {
         let download_progress = download_progress.lock().unwrap();
         assert_eq!(download_progress.last().unwrap().file_count, 2);
+        assert_eq!(download_progress.last().unwrap().transferred, 11);
+        assert!(download_progress.iter().all(|event| event.total == 11));
+        assert!(download_progress
+            .windows(2)
+            .all(|pair| pair[1].transferred >= pair[0].transferred));
         assert!(download_progress
             .iter()
             .any(|progress| progress.file_name == "batch-folder/nested/b.txt"));
@@ -1313,4 +1323,51 @@ async fn upload_cancel_between_files_keeps_what_already_crossed() {
     assert!(!sftp.try_exists("/drop/b.bin").await.unwrap());
 
     sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_overwrites_preserve_originals_and_remove_staging_files() {
+    use std::sync::atomic::Ordering;
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let sftp = sftp_over_pipe(remote.path()).await;
+    let remote_file = remote.path().join("existing.bin");
+    let local_file = local.path().join("existing.bin");
+    let payload = vec![42; 256 * 1024];
+    std::fs::write(&remote_file, b"original").unwrap();
+    std::fs::write(&local_file, &payload).unwrap();
+    let flag = sftp::new_cancel_flag();
+    let signal = flag.clone();
+    let result = sftp::upload(
+        &sftp,
+        &local_file,
+        "/existing.bin",
+        true,
+        &flag,
+        move |_| signal.store(true, Ordering::Release),
+    )
+    .await;
+    assert!(matches!(result, Err(CoreError::Cancelled)));
+    assert_eq!(std::fs::read(&remote_file).unwrap(), b"original");
+    assert_eq!(std::fs::read_dir(remote.path()).unwrap().count(), 1);
+    assert!(matches!(
+        sftp::list_remote_cancellable(&sftp, "/", &flag).await,
+        Err(CoreError::Cancelled)
+    ));
+    std::fs::write(&remote_file, &payload).unwrap();
+    std::fs::write(&local_file, b"original").unwrap();
+    let flag = sftp::new_cancel_flag();
+    let signal = flag.clone();
+    let items = [DownloadItem {
+        remote_path: "/existing.bin".into(),
+        local_path: local_file.to_string_lossy().into_owned(),
+        overwrite: true,
+    }];
+    let result = sftp::download_batch_cancellable(&sftp, &items, &flag, move |_| {
+        signal.store(true, Ordering::Release)
+    })
+    .await;
+    assert!(matches!(result, Err(CoreError::Cancelled)));
+    assert_eq!(std::fs::read(&local_file).unwrap(), b"original");
+    assert_eq!(std::fs::read_dir(local.path()).unwrap().count(), 1);
 }

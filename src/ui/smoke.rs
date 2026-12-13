@@ -1,5 +1,48 @@
 //! Optional Windows integration test. Always run with an empty, isolated profile.
 use super::*;
+
+fn click(w: &mut Window, cx: &mut App, x: f32, y: f32, button: MouseButton, click_count: usize) {
+    click_modified(
+        w,
+        cx,
+        point(px(x), px(y)),
+        button,
+        click_count,
+        Modifiers::default(),
+    );
+}
+
+fn click_modified(
+    w: &mut Window,
+    cx: &mut App,
+    position: Point<Pixels>,
+    button: MouseButton,
+    click_count: usize,
+    modifiers: Modifiers,
+) {
+    w.simulate_mouse_move(position, cx);
+    w.draw(cx).clear(cx);
+    w.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            button,
+            click_count,
+            modifiers,
+            ..Default::default()
+        }),
+        cx,
+    );
+    w.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            button,
+            click_count,
+            modifiers,
+        }),
+        cx,
+    );
+}
+
 impl Rusth {
     pub(super) fn smoke(w: &Window, cx: &mut Context<Self>) {
         let Some(port) = std::env::var("RUSTH_SMOKE_PORT")
@@ -12,19 +55,23 @@ impl Rusth {
             PathBuf::from(std::env::var_os("RUSTH_PROFILE").expect("isolated profile required"));
         assert!(!path.join("connections.json").exists());
         cx.spawn_in(w, async move |weak, cx| {
-            for step in 0..=41 {
+            for step in 0..=57 {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
                 cx.update(|w, c| {
                     w.draw(c).clear(c);
                     let capture = match step {
                         0 => Some("vault"), 2 => Some("form"), 4 => Some("host"), 11 => Some("session"),
-                        12 => Some("settings"), 14 => Some("library"), 17 => Some("properties"),
-                        20 => Some("compact"), 22 => Some("commands"), 26 => Some("undo"), 31 => Some("rename"), 39 => Some("tabs"), 40 => Some("long-error"), _ => None,
+                        12 => Some("settings"), 14 => Some("library"), 15 => Some("search"), 17 => Some("properties"),
+                        20 => Some("compact"), 22 => Some("commands"), 26 => Some("undo"), 31 => Some("rename"), 39 => Some("tabs"), 40 => Some("long-error"),
+                        41 => Some("breadcrumbs"), 45 => Some("files-menu"), 47 => Some("retry"), 54 => Some("multi-menu"), 56 => Some("tasks-compact"), _ => None,
                     };
                     if let Some(name) = capture {
                         w.render_to_image().unwrap().save(path.join(format!("{name}.png"))).unwrap();
                     }
                     eprintln!("step {step}");
+                    let width = f32::from(w.viewport_size().width);
+                    if step == 14 { w.dispatch_keystroke(Keystroke::parse("ctrl-f").unwrap(), c); }
+                    if step == 15 { click(w, c, width / 2. + ((width - 60.).min(1180.) / 2.) - 18., 90., MouseButton::Left, 1); }
                     if step == 30 {w.dispatch_keystroke(Keystroke::parse("f2").unwrap(),c); return;}
                     if step == 1 { w.dispatch_keystroke(Keystroke::parse("ctrl-n").unwrap(), c); return; }
                     if (6..=9).contains(&step) {
@@ -60,13 +107,31 @@ impl Rusth {
                             11 => {
                                 a.terminal().unwrap().hover = None;
                                 a.prefs.theme = 2;
-                                a.popup = Some((Popup::Settings, point(px(700.),px(44.))));
+                                assert!(!a.prefs.parent_single_click);
                             }
-                            13 => {a.select(0,w,c); a.prefs.theme = 1;}
-                            15 => {let id = a.sessions[0].id; a.select(id,w,c);}
+                            12 => assert!(matches!(a.popup, Some((Popup::Settings, MenuAnchor::Button(_))))),
+                            13 => {
+                                assert!(a.prefs.parent_single_click);
+                                a.prefs.parent_single_click = false;
+                                a.select(0,w,c);
+                                a.prefs.theme = 1;
+                            }
+                            14 => {
+                                assert!(a.query.read(c).focus_handle.is_focused(w));
+                                a.query.update(c, |f,c| f.set("tester",c));
+                            }
+                            15 => {
+                                assert!(a.query.read(c).content.is_empty());
+                                let id = a.sessions[0].id;
+                                a.select(id,w,c);
+                            }
                             16 => {
                                 let entry = a.current().unwrap().files.iter().find(|e|e.name=="welcome.txt").unwrap().clone();
+                                a.inspect(a.active, entry.clone(), false);
+                                assert!(a.current().unwrap().inspecting.is_some());
+                                let seq = a.current().unwrap().inspection_seq;
                                 a.inspect(a.active, entry, false);
+                                assert_eq!(a.current().unwrap().inspection_seq, seq);
                             }
                             17 => {
                                 assert!(matches!(a.modal, Some(Modal::Properties(..))));
@@ -86,7 +151,14 @@ impl Rusth {
                             26 => {
                                 let t = a.tab(a.active).unwrap();
                                 assert!(t.locked("/welcome.txt"));
-                                t.pending = None;
+                                a.show(Modal::Name(a.active, None), w, c);
+                                a.fields[0].update(c, |f,c| f.set("keep-my-input",c));
+                                a.confirm(false, w, c);
+                                assert!(matches!(a.modal, Some(Modal::Name(_, None))));
+                                assert!(!a.form_error.is_empty());
+                                assert_eq!(a.text(0,c), "keep-my-input");
+                                a.cancel_modal(w, c);
+                                a.tab(a.active).unwrap().pending = None;
                                 a.refresh_files(a.active);
                             }
                             28 => {
@@ -98,7 +170,7 @@ impl Rusth {
                             }
                             29 => {
                                 let t = a.tab(a.active).unwrap();
-                                t.selected = Some(t.files.iter().position(|e|e.name=="rusth-smoke").unwrap());
+                                t.selection.single(t.files.iter().position(|e|e.name=="rusth-smoke").unwrap());
                                 w.focus(&a.file_focus,c);
                             }
                             31 => {
@@ -109,7 +181,7 @@ impl Rusth {
                             33 => {
                                 let t = a.current().unwrap();
                                 assert!(t.files.iter().any(|e|e.name=="rusth-renamed"));
-                                a.job(a.active,Job::Delete("/rusth-renamed".into(),1));
+                                a.job(a.active,Job::Delete(vec!["/rusth-renamed".into()],1));
                             }
                             35 => {
                                 let t = a.current().unwrap();
@@ -129,7 +201,95 @@ impl Rusth {
                                 a.note("后台操作完成");
                                 assert!(matches!(&a.toast, Some((msg, _, true)) if msg.contains("文档 15.txt")));
                             }
-                            41 => {
+                            40 => {
+                                a.toast = None;
+                                std::fs::create_dir_all(path.join("remote/projects/rusth/src")).unwrap();
+                                a.browse(a.active, "/projects/rusth/src".into());
+                                let seq = a.current().unwrap().seq;
+                                a.browse(a.active, "/projects/rusth/src".into());
+                                a.refresh_files(a.active);
+                                assert_eq!(a.current().unwrap().seq, seq);
+                                assert!(a.current().unwrap().changing_directory());
+                            }
+                            41 => assert_eq!(a.current().unwrap().path, "/projects/rusth/src"),
+                            42 => {
+                                let t = a.current().unwrap();
+                                assert_eq!(t.path, "/projects/rusth/src");
+                                assert!(t.listing.is_none());
+                            }
+                            43 => {
+                                assert_eq!(a.current().unwrap().path, "/projects/rusth");
+                                a.prefs.parent_single_click = true;
+                            }
+                            44 => assert_eq!(a.current().unwrap().path, "/projects"),
+                            45 => {
+                                assert!(a.prefs.follow);
+                                assert!(matches!(a.popup, Some((Popup::Files, MenuAnchor::Pointer(_)))));
+                            }
+                            46 => {
+                                assert!(a.prefs.follow && a.current().unwrap().at_terminal_directory());
+                                assert_eq!(a.current().unwrap().path, "/");
+                                a.follow_terminal();
+                                assert!(!a.prefs.follow);
+                                a.follow_terminal();
+                                assert!(a.prefs.follow);
+                                let entry = a.current().unwrap().files.iter().find(|e| e.name == "welcome.txt").unwrap().clone();
+                                a.inspect(a.active, entry, true);
+                                a.browse(a.active, "/missing".into());
+                                assert!(a.current().unwrap().inspecting.is_none());
+                            }
+                            47 => {
+                                let t = a.current().unwrap();
+                                assert_eq!(t.fs_error.as_ref().unwrap().0, "/missing");
+                                assert_eq!(t.path, "/");
+                                assert!(a.modal.is_none());
+                                std::fs::create_dir(path.join("remote/missing")).unwrap();
+                            }
+                            48 => {
+                                assert_eq!(a.current().unwrap().path, "/missing");
+                                assert!(a.current().unwrap().fs_error.is_none());
+                                // Rejoining while cd is being verified must still follow its eventual result.
+                                let id = a.active;
+                                let t = a.tab(id).unwrap();
+                                t.pending_cwd = Some(PendingCwd { path: "/projects".into(), listing_seq: t.seq - 1 });
+                                let change = t.shell_seq;
+                                a.follow_terminal();
+                                a.receive(Msg::ShellPath(id, change, Some("/projects".into())), w, c);
+                                assert_eq!(a.current().unwrap().listing.as_ref().map(|l| l.path.as_str()), Some("/projects"));
+                            }
+                            49 => {
+                                let t = a.current().unwrap();
+                                assert_eq!(t.path, "/projects");
+                                assert!(t.at_terminal_directory());
+                                let id = t.id;
+                                let change = t.shell_seq;
+                                let listing_seq = t.seq;
+                                a.tab(id).unwrap().pending_cwd = Some(PendingCwd { path: "/".into(), listing_seq });
+                                a.browse(id, "/missing".into());
+                                a.receive(Msg::ShellPath(id, change, Some("/".into())), w, c);
+                                assert_eq!(a.current().unwrap().listing.as_ref().map(|l| l.path.as_str()), Some("/missing"));
+                                for file in ["one.txt", "two.txt", "three.txt"] {
+                                    std::fs::write(path.join("remote/missing").join(file),b"test").unwrap();
+                                }
+                            }
+                            50 => {
+                                assert_eq!(a.current().unwrap().path, "/missing");
+                                a.refresh_files(a.active);
+                                a.prefs.resize_sidebar(288.);
+                                a.prefs.theme = 2;
+                            }
+                            51 => assert_eq!(a.current().unwrap().files.len(),3),
+                            52 => assert_eq!(a.current().unwrap().selection.indices.len(),1),
+                            53 => assert_eq!(a.current().unwrap().selection.indices.len(),2),
+                            54 => {
+                                assert_eq!(a.current().unwrap().selection.indices.len(),2);
+                                assert!(matches!(a.popup, Some((Popup::Selection,_))));
+                                a.popup=None;
+                            }
+                            55 => assert_eq!(a.current().unwrap().selection.indices.len(),3),
+                            56 => assert!(a.current().unwrap().tasks_open),
+                            57 => {
+                                assert!(!a.current().unwrap().tasks_open);
                                 a.sessions.clear(); w.remove_window(); c.quit();
                             }
                             _ => (),
@@ -137,6 +297,30 @@ impl Rusth {
                         c.notify();
                     }).unwrap();
                     if matches!(step, 11 | 39) { w.draw(c).clear(c); }
+                    match step {
+                        11 => click(w, c, width - 136., 21., MouseButton::Left, 1),
+                        12 => click(w, c, width - 158., 273., MouseButton::Left, 1),
+                        13 => w.simulate_mouse_move(point(px(460.), px(300.)), c),
+                        16 | 40 => {
+                            // Capture the first frame before the async response can be processed.
+                            w.draw(c).clear(c);
+                            let name = if step == 16 { "inspecting.png" } else { "opening.png" };
+                            w.render_to_image().unwrap().save(path.join(name)).unwrap();
+                            if step == 40 { w.simulate_mouse_move(point(px(664.), px(102.)), c); }
+                        }
+                        41 | 43 => click(w, c, 640., 135., MouseButton::Left, 1),
+                        42 => click(w, c, 640., 135., MouseButton::Left, 2),
+                        44 => click(w, c, 930., 578., MouseButton::Right, 1),
+                        45 => click(w, c, 805., 550., MouseButton::Left, 1),
+                        47 => click(w, c, 920., 143., MouseButton::Left, 1),
+                        51 => click(w,c,755.,163.,MouseButton::Left,1),
+                        52 => click_modified(w,c,point(px(755.),px(219.)),MouseButton::Left,1,Modifiers::control()),
+                        53 => click(w,c,755.,163.,MouseButton::Right,1),
+                        54 => click_modified(w,c,point(px(755.),px(163.)),MouseButton::Left,1,Modifiers::shift()),
+                        55 => click(w,c,918.,598.,MouseButton::Left,1),
+                        56 => { w.dispatch_keystroke(Keystroke::parse("escape").unwrap(),c); }
+                        _ => (),
+                    }
                 }).unwrap();
             }
         }).detach();

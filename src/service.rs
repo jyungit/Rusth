@@ -35,6 +35,10 @@ type SaveResult = Result<
     ),
     String,
 >;
+pub enum Inspection {
+    Properties(String, RemoteProperties),
+    Delete(Vec<String>, usize, usize),
+}
 pub enum Msg {
     Ssh(Id, SessionEvent),
     Connected(Id, mpsc::UnboundedSender<Input>),
@@ -43,33 +47,68 @@ pub enum Msg {
     Saved(SaveResult),
     Reveal(String, u64, bool, Result<(String, Option<String>), String>),
     List(Id, u64, Result<(String, Vec<RemoteEntry>), String>),
-    ShellPath(Id, u64, u64, Option<String>),
+    ShellPath(Id, u64, Option<String>),
     Edits(Id, Vec<PendingLocalEdit>),
     Progress(Id, String, Option<u64>),
-    Done(Id, Result<String, String>),
-    Inspect(Id, RemoteEntry, RemoteProperties),
-    ConfirmDelete(Id, RemoteEntry, usize, usize),
+    Done(Id, Result<Completion, String>),
+    Inspected(Id, u64, Result<Inspection, String>),
     Transfer(Id, Job),
     PickKey(u64, String),
     Tick,
-    Error(String),
+}
+pub enum Completion {
+    Finished(String),
+    Cancelled(String),
 }
 #[derive(Clone)]
 pub enum Job {
     Mkdir(String),
     Rename(String, String),
     Chmod(String, u32, u32),
-    Delete(String, usize),
+    Delete(Vec<String>, usize),
     Upload(Vec<UploadItem>),
-    Download(DownloadItem),
+    Download(Vec<DownloadItem>),
     Drag(usize, RemoteEntry),
     Open(String, bool),
     Return(String),
     Discard(String),
 }
 impl Job {
+    pub fn title(&self) -> String {
+        let (name, path) = match self {
+            Self::Mkdir(path) => ("新建文件夹", path),
+            Self::Rename(_, path) => ("重命名", path),
+            Self::Chmod(path, ..) => ("修改权限", path),
+            Self::Delete(paths, _) if paths.len() == 1 => ("删除", &paths[0]),
+            Self::Delete(paths, _) => return format!("删除 {} 项", paths.len()),
+            Self::Open(path, _) => ("本地打开", path),
+            Self::Return(path) => ("上传更改", path),
+            Self::Discard(path) => ("放弃更改", path),
+            Self::Download(items) if items.len() == 1 => ("下载", &items[0].remote_path),
+            Self::Download(items) => return format!("下载 {} 项", items.len()),
+            Self::Upload(items) if items.len() == 1 => ("上传", &items[0].remote_path),
+            Self::Upload(items) => return format!("上传 {} 项", items.len()),
+            Self::Drag(_, entry) => ("拖出", &entry.path),
+        };
+        format!("{name} {}", path.rsplit('/').next().unwrap_or(path))
+    }
+    pub fn initial_status(&self) -> String {
+        let (verb, path) = match self {
+            Self::Mkdir(path) => ("正在新建文件夹", path),
+            Self::Rename(_, path) => ("正在重命名为", path),
+            Self::Chmod(path, ..) => ("正在修改权限", path),
+            Self::Delete(paths, _) => return format!("准备删除 {} 项…", paths.len()),
+            Self::Open(path, _) => ("正在打开", path),
+            Self::Return(path) => ("正在上传更改", path),
+            Self::Discard(path) => ("正在放弃更改", path),
+            Self::Download(items) => return format!("准备下载 {} 项…", items.len()),
+            Self::Drag(_, entry) => ("正在准备拖出", &entry.path),
+            Self::Upload(items) => return format!("准备上传 {} 项…", items.len()),
+        };
+        format!("{verb} {}…", path.rsplit('/').next().unwrap_or(path))
+    }
     pub fn cancellable(&self) -> bool {
-        matches!(self, Self::Upload(_) | Self::Delete(..))
+        matches!(self, Self::Upload(_) | Self::Download(_) | Self::Delete(..))
     }
 }
 pub fn spec(c: &ConnectionInfo, secret: Option<String>) -> ConnectionInput {
@@ -217,10 +256,15 @@ impl AppState {
             .map_err(crate::string_error)?;
         Ok((secret.value, note))
     }
-    pub async fn list(&self, id: Id, path: String) -> anyhow::Result<(String, Vec<RemoteEntry>)> {
+    pub async fn list(
+        &self,
+        id: Id,
+        path: String,
+        cancel: &sftp::CancelFlag,
+    ) -> rusth_core::Result<(String, Vec<RemoteEntry>)> {
         let s = self.sessions.get(&id.to_string()).await?.sftp;
         let canonical = s.canonicalize(&path).await?.to_string();
-        let entries = sftp::list_remote(&s, &canonical).await?;
+        let entries = sftp::list_remote_cancellable(&s, &canonical, cancel).await?;
         Ok((canonical, entries))
     }
     pub async fn job(
@@ -229,14 +273,14 @@ impl AppState {
         op: Job,
         cancel: sftp::CancelFlag,
         tx: Sender<Msg>,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<Completion> {
         let key = id.to_string();
         let ssh = self.sessions.get(&key).await?;
         let s = &ssh.sftp;
         let progress = move |label: String, percent| {
             let _ = tx.try_send(Msg::Progress(id, label, percent));
         };
-        Ok(match op {
+        Ok(Completion::Finished(match op {
             Job::Mkdir(path) => {
                 s.create_dir(path).await?;
                 "已新建文件夹".into()
@@ -249,23 +293,26 @@ impl AppState {
                 sftp::set_remote_permissions(s, &path, mode, old).await?;
                 "权限已更新".into()
             }
-            Job::Delete(path, n) => {
-                let r = sftp::delete_remote_tree(s, &path, Some(n), &cancel, move |p| {
-                    progress(
-                        format!("删除中  {}/{}  {}", p.removed, p.total, p.current),
-                        (p.total > 0).then(|| percent(p.removed as u64, p.total as u64)),
-                    )
-                })
-                .await?;
-                format!(
-                    "{}删除 {} 项",
-                    if r.cancelled {
-                        "已取消，已"
-                    } else {
-                        "已"
-                    },
-                    r.removed
-                )
+            Job::Delete(paths, total) => {
+                let mut removed = 0;
+                for path in paths {
+                    let result = sftp::delete_remote_tree(s, &path, None, &cancel, |p| {
+                        let done = removed + p.removed;
+                        progress(
+                            format!("删除中  {done}/{total}  {}", p.current),
+                            (total > 0).then(|| percent(done as u64, total as u64)),
+                        )
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!("删除 {path} 失败，已删除 {removed} 项：{e}"))?;
+                    removed += result.removed;
+                    if result.cancelled {
+                        return Ok(Completion::Cancelled(format!(
+                            "已取消，已删除 {removed} 项"
+                        )));
+                    }
+                }
+                format!("已删除 {removed} 项")
             }
             Job::Upload(items) => {
                 let r = sftp::upload_batch(s, &items, &cancel, move |p| {
@@ -279,18 +326,16 @@ impl AppState {
                     )
                 })
                 .await?;
-                format!(
-                    "{} · 已上传 {} 个文件",
-                    if r.cancelled {
-                        "已取消"
-                    } else {
-                        "上传完成"
-                    },
-                    r.file_count
-                )
+                if r.cancelled {
+                    return Ok(Completion::Cancelled(format!(
+                        "已取消，已上传 {} 个文件",
+                        r.file_count
+                    )));
+                }
+                format!("已上传 {} 个文件", r.file_count)
             }
-            Job::Download(item) => {
-                let r = sftp::download_batch(s, &[item], move |p| {
+            Job::Download(items) => {
+                let r = sftp::download_batch_cancellable(s, &items, &cancel, move |p| {
                     let value = percent(p.transferred, p.total);
                     progress(
                         format!(
@@ -300,8 +345,13 @@ impl AppState {
                         (p.total > 0).then_some(value),
                     )
                 })
-                .await?;
-                format!("已下载 {} 个文件", r.file_count)
+                .await;
+                if matches!(r, Err(CoreError::Cancelled)) {
+                    return Ok(Completion::Cancelled(
+                        "已取消下载，已完成的文件保留在本地".into(),
+                    ));
+                }
+                format!("已下载 {} 个文件", r?.file_count)
             }
             Job::Drag(hwnd, entry) => {
                 let ok = virtual_drag::start(
@@ -315,7 +365,7 @@ impl AppState {
                 if ok {
                     "已复制到本地".into()
                 } else {
-                    String::new()
+                    return Ok(Completion::Cancelled(String::new()));
                 }
             }
             Job::Open(path, choose) => {
@@ -336,7 +386,7 @@ impl AppState {
                     .map_err(anyhow::Error::msg)?;
                 "已放弃本地更改".into()
             }
-        })
+        }))
     }
 }
 fn percent(x: u64, n: u64) -> u64 {

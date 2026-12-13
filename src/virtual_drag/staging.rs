@@ -20,35 +20,6 @@ fn cache_dir() -> PathBuf {
     std::env::temp_dir().join("rusth-ole-drag")
 }
 
-pub(super) fn validate_name(name: &str) -> Result<(), String> {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_uppercase();
-    let reserved = matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "NUL" | "AUX" | "CONIN$" | "CONOUT$"
-    ) || stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"))
-        .is_some_and(|n| {
-            matches!(
-                n,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        });
-    if reserved
-        || name.is_empty()
-        || name.ends_with([' ', '.'])
-        || name.chars().any(|c| c < ' ' || r#"\/:*?"<>|"#.contains(c))
-    {
-        return Err(format!("Windows 无法创建名称「{name}」"));
-    }
-    Ok(())
-}
-
 pub(super) struct Staging {
     root: PathBuf,
     path: PathBuf,
@@ -59,7 +30,7 @@ pub(super) struct Staging {
 
 impl Staging {
     pub(super) fn new(entry: &RemoteEntry) -> Result<Self, String> {
-        validate_name(&entry.name)?;
+        sftp::validate_download_name(&entry.name)?;
         if !matches!(
             entry.kind,
             RemoteEntryKind::File | RemoteEntryKind::Directory
@@ -133,7 +104,7 @@ impl Staging {
                             .map_err(|e| format!("读取目录 {} 失败：{e}", entry.path))?;
                     let mut names = HashSet::new();
                     for child in children.into_iter().rev() {
-                        validate_name(&child.name)?;
+                        sftp::validate_download_name(&child.name)?;
                         if !names.insert(child.name.to_uppercase()) {
                             return Err(format!(
                                 "目录 {} 中有 Windows 无法区分的同名文件：{}",

@@ -1,4 +1,22 @@
 use super::*;
+use std::{cell::Cell, rc::Rc};
+
+pub(super) struct Hint(pub(super) SharedString, pub(super) Palette);
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.1;
+        label(self.0.clone(), 12., p.text)
+            .max_w(px(440.))
+            .px(px(9.))
+            .py(px(4.))
+            .rounded(px(5.))
+            .bg(rgb(p.raised))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow_md()
+    }
+}
+
 pub(super) fn row() -> Div {
     div().flex().items_center()
 }
@@ -96,10 +114,38 @@ impl Rusth {
             .when(active, |b| b.bg(rgb(p.soft)))
             .hover(move |s| s.bg(rgb(if id == "关闭窗口" { p.bad } else { p.hover })))
             .child(ico(svg, 15., if active { p.accent } else { p.dim }))
-            .on_hover(cx.listener(move |a, yes: &bool, _, c| {
-                a.tip = if *yes { Some(id.into()) } else { None };
-                c.notify()
-            }))
+            .tooltip(move |_, c| c.new(|_| Hint(id.into(), p)).into())
+    }
+    pub(super) fn menu_button(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        icon: &'static str,
+        kind: Popup,
+    ) -> Div {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let target = bounds.clone();
+        let active = match &self.popup {
+            Some((open, MenuAnchor::Button(_))) => match (open, &kind) {
+                (Popup::Command(a), Popup::Command(b)) => a == b,
+                _ => std::mem::discriminant(open) == std::mem::discriminant(&kind),
+            },
+            _ => false,
+        };
+        let side = if matches!(kind, Popup::Command(_)) {
+            26.
+        } else {
+            28.
+        };
+        div()
+            .flex_shrink_0()
+            .on_children_prepainted(move |children, _, _| bounds.set(children[0]))
+            .child(
+                self.ib(cx, id, icon, active, move |a, _, _| {
+                    a.popup = Some((kind.clone(), MenuAnchor::Button(target.get())));
+                })
+                .size(px(side)),
+            )
     }
     pub(super) fn field_box(&self, f: &Field, w: &Window, cx: &App) -> Div {
         let p = self.p;
@@ -489,7 +535,30 @@ impl Rusth {
     }
     pub(super) fn menu(&self, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
-        let (kind, pos) = self.popup.as_ref().unwrap();
+        let (kind, target) = self.popup.as_ref().unwrap();
+        let placement = match target {
+            MenuAnchor::Pointer(pos) => anchored()
+                .attach(Bounds::new(*pos, Size::default()), Anchor::BottomRight)
+                .offset(point(px(2.), px(2.))),
+            MenuAnchor::Button(bounds) => {
+                let left = matches!(kind, Popup::Add);
+                anchored()
+                    .anchor(if left {
+                        Anchor::TopLeft
+                    } else {
+                        Anchor::TopRight
+                    })
+                    .attach(
+                        *bounds,
+                        if left {
+                            Anchor::BottomLeft
+                        } else {
+                            Anchor::BottomRight
+                        },
+                    )
+                    .offset(point(px(0.), px(6.)))
+            }
+        };
         let width = match kind {
             Popup::Settings | Popup::Add => 304.,
             Popup::Command(_) => 164.,
@@ -516,6 +585,7 @@ impl Rusth {
                         f(a, w, c)
                     })
                     .h(px(32.))
+                    .flex_shrink_0()
                     .px(px(9.))
                     .rounded(px(5.))
                     .gap(px(9.))
@@ -551,6 +621,34 @@ impl Rusth {
                     }
                     menu = menu.child(row().p(px(6.)).justify_between().child(title).child(opts))
                 }
+                let mut clicks = row().bg(rgb(p.raised)).p(px(2.)).rounded(px(7.));
+                for (name, single) in [("双击", false), ("单击", true)] {
+                    clicks = clicks.child(self.option(
+                        cx,
+                        name,
+                        self.prefs.parent_single_click == single,
+                        move |a, _, _| {
+                            a.prefs.parent_single_click = single;
+                            a.store();
+                        },
+                    ));
+                }
+                menu = menu
+                    .child(
+                        label("文件", 12., p.quiet)
+                            .px(px(8.))
+                            .py(px(5.))
+                            .mt(px(4.))
+                            .border_t_1()
+                            .border_color(rgb(p.line)),
+                    )
+                    .child(
+                        row()
+                            .p(px(6.))
+                            .justify_between()
+                            .child("返回上一级")
+                            .child(clicks),
+                    );
                 menu = menu.child(
                     row()
                         .p(px(6.))
@@ -682,32 +780,40 @@ impl Rusth {
                 });
             }
             Popup::Files => {
-                item!("上传文件…", "upload", |a, w, c| a.pick(false, w, c));
-                item!("上传文件夹…", "folder-open", |a, w, c| a
-                    .pick(true, w, c));
-                item!("新建文件夹    F7", "folder-plus", move |a, w, c| a
-                    .show(Modal::Name(id, None), w, c));
-                item!("打开上一级", "arrow-up", |a, _, _| a.up());
-                item!(
-                    "复制当前路径",
-                    "copy",
-                    |a, _, c| if let Some(t) = a.current() {
-                        a.copy(t.path.clone(), c)
-                    }
-                );
-                item!(
-                    "跟随终端目录",
-                    if self.prefs.follow { "check" } else { "folder" },
-                    |a, _, _| {
-                        a.prefs.follow = !a.prefs.follow;
-                        a.store();
-                        if a.prefs.follow {
-                            if let Some(t) = a.current() {
-                                a.browse(t.id, t.cwd.clone())
-                            }
+                if self
+                    .current()
+                    .is_some_and(|t| !t.changing_directory() && !t.path.is_empty())
+                {
+                    item!("上传文件…", "upload", |a, w, c| a.pick(false, w, c));
+                    item!("上传文件夹…", "folder-open", |a, w, c| a
+                        .pick(true, w, c));
+                    item!("新建文件夹    F7", "folder-plus", move |a, w, c| a
+                        .show(Modal::Name(id, None), w, c));
+                    item!("打开上一级", "arrow-up", |a, _, _| a.up());
+                    item!(
+                        "复制当前路径",
+                        "copy",
+                        |a, _, c| if let Some(t) = a.current() {
+                            a.copy(t.path.clone(), c)
                         }
-                    }
+                    );
+                }
+                let synced =
+                    self.prefs.follow && self.current().is_some_and(Session::at_terminal_directory);
+                item!(
+                    if synced {
+                        "取消跟随终端目录"
+                    } else {
+                        "跟随终端目录"
+                    },
+                    if synced { "check" } else { "terminal" },
+                    |a, _, _| a.follow_terminal()
                 )
+            }
+            Popup::Selection => {
+                item!("下载选中项…", "download", Self::download_selected);
+                item!("复制选中路径    Ctrl+C", "copy", Self::copy_selected);
+                item!("删除选中项    Delete", "trash-2", Self::delete_selected);
             }
             Popup::Entry(e) => {
                 let f = e.clone();
@@ -715,8 +821,9 @@ impl Rusth {
                     .open_entry(id, f.clone()));
                 if e.kind != RemoteEntryKind::Directory {
                     let path = e.path.clone();
-                    item!("打开方式…", "external-link", move |a, _, _| a
-                        .job(id, Job::Open(path.clone(), true)))
+                    item!("打开方式…", "external-link", move |a, _, _| {
+                        a.job(id, Job::Open(path.clone(), true));
+                    })
                 } else {
                     let path = e.path.clone();
                     item!("在终端打开", "terminal", move |a, w, c| a
@@ -759,15 +866,15 @@ impl Rusth {
                 }),
             )
             .child(
-                anchored()
-                    .position(*pos)
-                    .snap_to_window_with_margin(px(10.))
-                    .child(
-                        menu.max_h(w.viewport_size().height - px(20.))
-                            .id("menu")
-                            .overflow_y_scroll()
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation()),
-                    ),
+                placement.snap_to_window_with_margin(px(10.)).child(
+                    menu.max_h(
+                        w.viewport_size().height
+                            - px(if matches!(kind, Popup::Add) { 54. } else { 20. }),
+                    )
+                    .id("menu")
+                    .overflow_y_scroll()
+                    .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation()),
+                ),
             )
     }
 }

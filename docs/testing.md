@@ -22,7 +22,7 @@ cargo test --locked --package rusth --bin rusth -- --ignored --skip live_desktop
 pwsh -NoProfile -File tools/smoke.ps1
 ```
 
-脚本在 `target/smoke-*` 下生成独立配置、测试文件和 GPUI 实际渲染的截图。模拟服务仅监听 `127.0.0.1`，会接受测试密码和任意公钥，仅供本机测试。检查覆盖连接、菜单、行内重命名、删除撤销、主题和多标签切换。
+脚本在 `target/smoke-*` 下生成独立配置、测试文件和 GPUI 实际渲染的截图。模拟服务仅监听 `127.0.0.1`，会接受测试密码和任意公钥，仅供本机测试。检查覆盖连接、菜单、行内重命名、删除撤销、主题、多标签切换、单击与双击返回上级、跟随目录、加载失败重试，以及窄侧栏中 Ctrl/Shift 多选和任务面板。
 
 ## WSL 2 与 OpenSSH
 
@@ -38,6 +38,8 @@ cargo build --locked
 ```
 
 `tools/wsl-server.py` 以 WSL root 权限启动独立 sshd，绑定回环地址的随机端口，创建临时非特权用户和一次性密钥。脚本结束时清理账号、临时家目录、密钥和监听。Windows 侧的隔离配置、往返样本、日志与截图保留在 `target/wsl-*`。脚本不改系统 sshd 配置。
+
+真实会话还会检查目录缓存与后台更新、前进后退、取消和迟到响应、筛选后批量下载和删除、整批撤销、传输失败重试与覆盖确认、清空任务记录、覆盖上传后的文件内容和权限。
 
 `--motion` 只给测试服务的 SFTP 管道限速。测试读取脊线像素来验证移动、拖尾和减少动画时的静止状态。GPUI 采样不衡量显示器帧率。额外的 pi 离线输入用例可传 `--pi-cli` 与 `--node`，分别指向本地的 pi CLI bundle 和 Linux x64 Node 可执行文件。二者均使用 Windows 路径。
 

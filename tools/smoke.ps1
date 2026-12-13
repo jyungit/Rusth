@@ -25,7 +25,7 @@ try {
     $client = Start-Process -FilePath "$PWD\target\debug\rusth.exe" -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $env:RUSTH_PROFILE 'run.log')
     if (!$client.WaitForExit(45000)) { $client.Kill(); throw 'Timed out' }
     $log = Get-Content -Encoding utf8 (Join-Path $env:RUSTH_PROFILE 'run.log')
-    if ($client.ExitCode -ne 0 -or $log[-1] -ne 'step 41') { $log; throw 'Smoke test failed' }
+    if ($client.ExitCode -ne 0 -or $log[-1] -ne 'step 57') { $log; throw 'Smoke test failed' }
     Write-Output 'Windows GPUI smoke test passed.'
 } finally {
     if (!$server.HasExited) { Stop-Process -InputObject $server }

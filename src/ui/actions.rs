@@ -1,8 +1,25 @@
 use super::*;
+
+fn directory_error(error: rusth_core::CoreError) -> String {
+    use russh_sftp::{client::error::Error, protocol::StatusCode};
+    if let rusth_core::CoreError::Sftp(e) = &error {
+        match e {
+            Error::Status(s) if s.status_code == StatusCode::NoSuchFile => {
+                return "目录不存在".into()
+            }
+            Error::Status(s) if s.status_code == StatusCode::PermissionDenied => {
+                return "没有访问权限".into()
+            }
+            Error::Timeout => return "服务器响应超时".into(),
+            _ => (),
+        }
+    }
+    error.to_string()
+}
+
 impl Rusth {
     pub(super) fn select(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
         self.active = id;
-        self.tip = None;
         if let Some(index) = self.sessions.iter().position(|t| t.id == id) {
             self.tab_scroll.scroll_to_item(index);
         }
@@ -295,14 +312,14 @@ impl Rusth {
                     self.error("已存在同名文件或目录");
                     return;
                 }
-                self.job(
-                    id,
-                    if let Some(s) = old {
-                        Job::Rename(s, path)
-                    } else {
-                        Job::Mkdir(path)
-                    },
-                )
+                let op = if let Some(s) = old {
+                    Job::Rename(s, path)
+                } else {
+                    Job::Mkdir(path)
+                };
+                if !self.job(id, op) {
+                    return;
+                }
             }
             Modal::Properties(id, path, _, Some(old)) => {
                 let Ok(mode) = u32::from_str_radix(first.trim(), 8) else {
@@ -313,16 +330,20 @@ impl Rusth {
                     self.error("无效的权限");
                     return;
                 }
-                if mode != old {
-                    self.job(id, Job::Chmod(path, mode, old))
+                if mode != old && !self.job(id, Job::Chmod(path, mode, old)) {
+                    return;
                 }
             }
             Modal::Properties(..) => (),
             Modal::Confirm(id, job, _) => {
-                if let Job::Delete(ref path, _) = job {
+                if let Job::Delete(ref paths, _) = job {
                     if self.prefs.undo > 0 {
                         let expiry = Instant::now() + Duration::from_secs(self.prefs.undo.into());
-                        let name = path.clone();
+                        let name = if paths.len() == 1 {
+                            paths[0].clone()
+                        } else {
+                            format!("{} 项", paths.len())
+                        };
                         if let Some(t) = self.tab(id) {
                             if t.pending.is_some() || t.job.is_some() {
                                 self.error("请等待当前操作完成");
@@ -334,7 +355,9 @@ impl Rusth {
                         return;
                     }
                 }
-                self.job(id, job)
+                if !self.job(id, job) {
+                    return;
+                }
             }
             Modal::Paste(id) => {
                 if let Some(t) = self.tab(id) {
@@ -358,24 +381,64 @@ impl Rusth {
         }
         self.dismiss(w, cx)
     }
+    pub(super) fn follow_terminal(&mut self) {
+        let Some(t) = self.current() else { return };
+        let change_dir = t.path != t.cwd || t.changing_directory();
+        let (id, cwd) = (t.id, t.cwd.clone());
+        // Manual browsing doesn't turn off following. Rejoin before offering to disable it.
+        let follow = !t.at_terminal_directory() || !self.prefs.follow;
+        if follow != self.prefs.follow {
+            self.prefs.follow = follow;
+            self.store();
+        }
+        if change_dir && !cwd.is_empty() {
+            self.browse(id, cwd);
+        }
+        if let Some(t) = self.tab(id) {
+            if let Some(pending) = &mut t.pending_cwd {
+                pending.listing_seq = t.seq;
+            }
+        }
+    }
     pub(super) fn browse(&mut self, id: Id, path: String) {
+        self.navigate(id, path, Navigate::Open)
+    }
+    pub(super) fn navigate(&mut self, id: Id, path: String, direction: Navigate) {
+        let active = self.active == id;
         let Some(t) = self.tab(id) else { return };
-        if !t.term.online {
+        if !t.term.online || t.listing.as_ref().is_some_and(|l| l.path == path) {
             return;
         }
-        t.seq += 1;
-        t.loading = true;
-        t.fs_error = None;
+        let changing = t.path != path;
+        let cancel = t.begin_list(&path, direction);
         let seq = t.seq;
+        if changing {
+            t.inspecting = None;
+            if active {
+                self.file_drag = None;
+                if matches!(
+                    self.popup,
+                    Some((Popup::Entry(_) | Popup::Files | Popup::Selection, _))
+                ) {
+                    self.popup = None;
+                }
+            }
+        }
         let st = self.state.clone();
         let tx = self.tx.clone();
         self.state.run(async move {
-            let r = st.list(id, path).await.map_err(|e| e.to_string());
+            let r = st.list(id, path, &cancel).await.map_err(directory_error);
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
             let _ = tx.try_send(Msg::List(id, seq, r));
         })
     }
     pub(super) fn refresh_files(&mut self, id: Id) {
         if let Some(t) = self.get(id) {
+            if t.listing.is_some() {
+                return;
+            }
             self.browse(
                 id,
                 if t.path.is_empty() {
@@ -386,24 +449,20 @@ impl Rusth {
             )
         }
     }
-    pub(super) fn job(&mut self, id: Id, op: Job) {
-        let Some(t) = self.tab(id) else { return };
+    // A rejected submission must leave the dialog and its input intact.
+    pub(super) fn job(&mut self, id: Id, op: Job) -> bool {
+        let Some(t) = self.tab(id) else { return false };
         if t.job.is_some() || t.pending.is_some() {
             self.error("请先完成或撤销当前操作");
-            return;
+            return false;
         }
         let flag = sftp::new_cancel_flag();
         let flow = motion::Flow::for_job(&op);
-        let status = match flow {
-            Some(motion::Flow::Upload) => "准备上传…",
-            Some(motion::Flow::Download) => "准备下载…",
-            Some(motion::Flow::Delete) => "准备删除…",
-            None => "正在处理…",
-        };
         t.job = Some(RunningJob {
+            started: chrono::Local::now(),
             op: op.clone(),
             cancel: flag.clone(),
-            status: status.into(),
+            status: op.initial_status(),
             percent: None,
             flow: flow.map(|f| (f, Instant::now())),
         });
@@ -415,22 +474,50 @@ impl Rusth {
                 .await
                 .map_err(|e| e.to_string());
             let _ = tx.try_send(Msg::Done(id, result));
-        })
+        });
+        true
     }
     pub(super) fn inspect(&mut self, id: Id, e: RemoteEntry, delete: bool) {
-        if self.get(id).is_none_or(|t| t.locked(&e.path)) {
+        self.inspect_entries(id, vec![e], delete);
+    }
+    pub(super) fn inspect_entries(&mut self, id: Id, entries: Vec<RemoteEntry>, delete: bool) {
+        let Some(t) = self.tab(id) else { return };
+        let Some(e) = entries.first() else { return };
+        if entries.iter().any(|entry| t.locked(&entry.path)) {
             self.error("此项正在等待删除");
             return;
         }
+        let target = (
+            if entries.len() == 1 {
+                e.path.clone()
+            } else {
+                format!("{} 项", entries.len())
+            },
+            delete,
+        );
+        if t.inspecting.is_some() || t.changing_directory() || !t.term.online {
+            return;
+        }
+        t.inspection_seq += 1;
+        let seq = t.inspection_seq;
+        t.inspecting = Some(target);
         let tx = self.tx.clone();
         let st = self.state.clone();
         self.state.run(async move {
             let r = async {
                 let ssh = st.sessions.get(&id.to_string()).await?;
                 if delete {
-                    let (f, d) = sftp::remote_tree_stats(&ssh.sftp, &e.path).await?;
-                    Ok::<_, rusth_core::CoreError>(Msg::ConfirmDelete(id, e, f, d))
+                    let (mut files, mut dirs) = (0, 0);
+                    let mut paths = Vec::with_capacity(entries.len());
+                    for entry in entries {
+                        let (f, d) = sftp::remote_tree_stats(&ssh.sftp, &entry.path).await?;
+                        files += f;
+                        dirs += d;
+                        paths.push(entry.path);
+                    }
+                    Ok::<_, rusth_core::CoreError>(Inspection::Delete(paths, files, dirs))
                 } else {
+                    let e = entries.into_iter().next().unwrap();
                     let mut p = sftp::remote_properties(&ssh.sftp, &e.path).await?;
                     if let Some(uid) = p.uid {
                         if p.owner.is_none() {
@@ -442,22 +529,26 @@ impl Rusth {
                             p.group = ssh.remote_group_name(gid).await
                         }
                     }
-                    Ok(Msg::Inspect(id, e, p))
+                    Ok(Inspection::Properties(e.path, p))
                 }
             }
             .await;
-            let _ = tx.try_send(r.unwrap_or_else(|e| Msg::Error(e.to_string())));
+            let _ = tx.try_send(Msg::Inspected(id, seq, r.map_err(|e| e.to_string())));
         })
     }
     pub(super) fn open_entry(&mut self, id: Id, e: RemoteEntry) {
         if e.kind == RemoteEntryKind::Directory {
             self.browse(id, e.path)
         } else {
-            self.job(id, Job::Open(e.path, false))
+            self.job(id, Job::Open(e.path, false));
         }
     }
     pub(super) fn upload(&mut self, paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.current() else { return };
+        if t.changing_directory() {
+            self.error("正在切换目录，请等目录打开后再上传");
+            return;
+        }
         if t.path.is_empty() || paths.is_empty() {
             return;
         }
@@ -487,20 +578,24 @@ impl Rusth {
         match &mut op {
             Job::Upload(items) => {
                 for i in items {
-                    if t.files.iter().any(|e| e.path == i.remote_path) {
+                    if i.overwrite || t.files.iter().any(|e| e.path == i.remote_path) {
                         i.overwrite = true;
                         conflicts.push(i.remote_path.clone())
                     }
                 }
             }
-            Job::Download(d) if std::path::Path::new(&d.local_path).exists() => {
-                d.overwrite = true;
-                conflicts.push(d.local_path.clone())
+            Job::Download(items) => {
+                for item in items {
+                    item.overwrite = std::path::Path::new(&item.local_path).exists();
+                    if item.overwrite {
+                        conflicts.push(item.local_path.clone());
+                    }
+                }
             }
             _ => (),
         }
         if conflicts.is_empty() {
-            self.job(id, op)
+            self.job(id, op);
         } else {
             self.show(
                 Modal::Confirm(
@@ -514,32 +609,64 @@ impl Rusth {
         }
     }
     pub(super) fn download(&mut self, id: Id, e: RemoteEntry) {
+        self.download_entries(id, vec![e]);
+    }
+    pub(super) fn download_entries(&mut self, id: Id, entries: Vec<RemoteEntry>) {
+        let Some(first) = entries.first() else { return };
+        let folder = entries.len() > 1 || first.kind == RemoteEntryKind::Directory;
+        if folder {
+            for e in &entries {
+                if let Err(msg) = sftp::validate_download_name(&e.name) {
+                    self.error(msg);
+                    return;
+                }
+            }
+        }
         let tx = self.tx.clone();
         self.state.run(async move {
             let dialog = rfd::AsyncFileDialog::new();
-            let path = if e.kind == RemoteEntryKind::Directory {
-                if !prefs::valid_name(&e.name) || e.name.contains(['\\', ':']) {
-                    return;
-                }
-                dialog.pick_folder().await.map(|h| h.path().join(&e.name))
+            let dest = if folder {
+                dialog.pick_folder().await
             } else {
-                dialog
-                    .set_file_name(&e.name)
-                    .save_file()
-                    .await
-                    .map(|f| f.path().to_owned())
+                dialog.set_file_name(&entries[0].name).save_file().await
             };
-            if let Some(dest) = path {
-                let _ = tx.try_send(Msg::Transfer(
-                    id,
-                    Job::Download(DownloadItem {
-                        remote_path: e.path,
-                        local_path: dest.to_string_lossy().into_owned(),
-                        overwrite: false,
-                    }),
-                ));
+            if let Some(dest) = dest {
+                let items = entries
+                    .into_iter()
+                    .map(|e| {
+                        let local = if folder {
+                            dest.path().join(e.name)
+                        } else {
+                            dest.path().to_owned()
+                        };
+                        DownloadItem {
+                            remote_path: e.path,
+                            local_path: local.to_string_lossy().into_owned(),
+                            overwrite: false,
+                        }
+                    })
+                    .collect();
+                let _ = tx.try_send(Msg::Transfer(id, Job::Download(items)));
             }
         })
+    }
+    pub(super) fn retry_transfer(
+        &mut self,
+        id: Id,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(t) = self.get(id) else { return };
+        let Some(op) = t.tasks.get(index).and_then(|r| r.retry.clone()) else {
+            return;
+        };
+        if !t.term.online {
+            self.error("会话已断开");
+            return;
+        }
+        self.toast = None;
+        self.transfer(id, op, w, cx);
     }
     pub(super) fn send(&mut self, s: &str) {
         if let Some(term) = self.terminal() {
@@ -581,7 +708,7 @@ impl Rusth {
                         } else if let Some(path) = completed.as_deref().and_then(|command| {
                             prefs::follow(
                                 command,
-                                t.pending_cwd.as_deref().unwrap_or(&t.cwd),
+                                t.pending_cwd.as_ref().map_or(&t.cwd, |p| &p.path),
                                 &t.home,
                                 &t.previous,
                             )
@@ -589,8 +716,11 @@ impl Rusth {
                             // A submitted cd can fail. Confirm the target before changing
                             // either cwd or OLDPWD, even with sidebar following disabled.
                             t.shell_seq += 1;
-                            let (change, listing) = (t.shell_seq, t.seq);
-                            t.pending_cwd = Some(path.clone());
+                            let change = t.shell_seq;
+                            t.pending_cwd = Some(PendingCwd {
+                                path: path.clone(),
+                                listing_seq: t.seq,
+                            });
                             let st = self.state.clone();
                             let out = self.tx.clone();
                             self.state.run(async move {
@@ -605,7 +735,7 @@ impl Rusth {
                                         .then(|| dest.to_string())
                                 }
                                 .await;
-                                let _ = out.try_send(Msg::ShellPath(id, change, listing, resolved));
+                                let _ = out.try_send(Msg::ShellPath(id, change, resolved));
                             });
                         }
                         if let Some(command) = completed {
@@ -642,6 +772,10 @@ impl Rusth {
                 if let Some(t) = self.tab(id) {
                     t.term.writer = None;
                     t.term.online = false;
+                    t.seq += 1;
+                    t.listing = None;
+                    t.inspecting = None;
+                    t.refresh_after_list = false;
                     t.pending_cwd = None;
                     t.secret = None;
                     t.failed = Some(err);
@@ -669,52 +803,27 @@ impl Rusth {
                     self.note(format!("已连接 {host}"))
                 }
             }
-            Msg::ShellPath(id, change, listing, resolved) => {
+            Msg::ShellPath(id, change, resolved) => {
                 let follow = self.prefs.follow;
                 let Some(t) = self.tab(id) else { return };
                 if change != t.shell_seq || !t.term.online {
                     return;
                 }
-                t.pending_cwd = None;
+                let Some(pending) = t.pending_cwd.take() else {
+                    return;
+                };
                 if let Some(path) = resolved {
                     if t.cwd != path {
                         t.previous = std::mem::replace(&mut t.cwd, path.clone());
                     }
-                    if follow && listing == t.seq {
+                    if follow && pending.listing_seq == t.seq {
                         self.browse(id, path)
                     }
                 }
             }
             Msg::List(id, seq, r) => {
-                if let Some(t) = self.tab(id) {
-                    if t.seq != seq {
-                        return;
-                    }
-                    t.loading = false;
-                    match r {
-                        Ok((p, files)) => {
-                            if t.home.is_empty() {
-                                t.home = p.clone();
-                                if t.cwd.is_empty() {
-                                    t.cwd = p.clone()
-                                }
-                            }
-                            t.selected = if p != t.path {
-                                t.scroll = UniformListScrollHandle::new();
-                                None
-                            } else {
-                                t.selected
-                                    .and_then(|i| t.files.get(i))
-                                    .and_then(|old| files.iter().position(|e| e.path == old.path))
-                            };
-                            t.path = p;
-                            t.files = files;
-                        }
-                        Err(e) => t.fs_error = Some(e),
-                    }
-                    if std::mem::take(&mut t.refresh_after_list) && t.fs_error.is_none() {
-                        self.refresh_files(id);
-                    }
+                if self.tab(id).is_some_and(|t| t.finish_list(seq, r)) {
+                    self.refresh_files(id);
                 }
             }
             Msg::Saved(r) => {
@@ -776,15 +885,32 @@ impl Rusth {
             }
             Msg::Done(id, r) => {
                 if let Some(t) = self.tab(id) {
-                    let refresh = t.job.take().is_some_and(|job| {
-                        !matches!(
-                            job.op,
-                            Job::Download(_) | Job::Open(..) | Job::Drag(..) | Job::Discard(_)
-                        )
+                    let Some(job) = t.job.take() else { return };
+                    let refresh = !matches!(
+                        job.op,
+                        Job::Download(_) | Job::Open(..) | Job::Drag(..) | Job::Discard(_)
+                    );
+                    let title = job.op.title();
+                    let retry = (matches!(job.op, Job::Download(_) | Job::Upload(_))
+                        && !matches!(r, Ok(Completion::Finished(_))))
+                    .then_some(job.op);
+                    let (message, error) = match &r {
+                        Ok(Completion::Finished(msg) | Completion::Cancelled(msg)) => {
+                            (msg.clone(), false)
+                        }
+                        Err(msg) => (msg.clone(), true),
+                    };
+                    t.tasks.push_front(TaskRecord {
+                        title,
+                        started: job.started,
+                        result: r,
+                        retry,
                     });
+                    t.tasks.truncate(40);
                     let host = t.c.name.clone();
                     if refresh {
-                        if t.loading {
+                        t.directories.invalidate();
+                        if t.listing.is_some() {
                             t.refresh_after_list = true;
                         } else {
                             self.refresh_files(id);
@@ -797,31 +923,52 @@ impl Rusth {
                             msg
                         }
                     };
-                    match r {
-                        Ok(s) => self.note(scoped(s)),
-                        Err(e) => self.toast = Some((scoped(e), Instant::now(), true)),
+                    if error {
+                        self.toast = Some((scoped(message), Instant::now(), true));
+                    } else {
+                        self.note(scoped(message));
                     }
                 }
             }
             Msg::Transfer(id, job) => self.transfer(id, job, w, cx),
-            Msg::Inspect(id, e, p) => {
-                if self.active == id && self.modal.is_none() {
-                    let body=format!("{}\n大小    {} 字节\n修改    {}\n访问    {}\n所有者    {} ({})    ·    组    {} ({})\n权限    {}",e.path,p.size.unwrap_or_default(),remote_time(p.modified_at.as_deref(), "%Y-%m-%d %H:%M:%S"),remote_time(p.accessed_at.as_deref(), "%Y-%m-%d %H:%M:%S"),p.owner.unwrap_or_default(),p.uid.unwrap_or_default(),p.group.unwrap_or_default(),p.gid.unwrap_or_default(),p.permissions.unwrap_or_default());
-                    self.show(Modal::Properties(id, e.path, body, p.mode), w, cx)
+            Msg::Inspected(id, seq, result) => {
+                let Some(t) = self.tab(id) else { return };
+                if t.inspection_seq != seq || t.inspecting.take().is_none() {
+                    return;
+                }
+                if self.active != id || self.modal.is_some() {
+                    return;
+                }
+                match result {
+                    Ok(Inspection::Properties(path, p)) => {
+                        let body = format!(
+                            "{}\n大小    {} 字节\n修改    {}\n访问    {}\n所有者    {} ({})    ·    组    {} ({})\n权限    {}",
+                            path, p.size.unwrap_or_default(),
+                            remote_time(p.modified_at.as_deref(), "%Y-%m-%d %H:%M:%S"),
+                            remote_time(p.accessed_at.as_deref(), "%Y-%m-%d %H:%M:%S"),
+                            p.owner.unwrap_or_default(), p.uid.unwrap_or_default(),
+                            p.group.unwrap_or_default(), p.gid.unwrap_or_default(),
+                            p.permissions.unwrap_or_default()
+                        );
+                        self.show(Modal::Properties(id, path, body, p.mode), w, cx)
+                    }
+                    Ok(Inspection::Delete(paths, f, d)) => {
+                        let hint = if self.prefs.undo == 0 {
+                            "确认后立刻删除，无法撤销".to_owned()
+                        } else {
+                            format!("确认后 {} 秒内可以撤销", self.prefs.undo)
+                        };
+                        let targets = if paths.len() == 1 {
+                            format!("{}？", paths[0])
+                        } else {
+                            format!("选中的 {} 项？\n{}", paths.len(), paths.join("\n"))
+                        };
+                        let msg = format!("删除 {targets}\n共 {f} 个文件、{d} 个目录。{hint}。");
+                        self.show(Modal::Confirm(id, Job::Delete(paths, f + d), msg), w, cx)
+                    }
+                    Err(e) => self.error(e),
                 }
             }
-            Msg::ConfirmDelete(id, e, f, d) => {
-                if self.active == id && self.modal.is_none() {
-                    let hint = if self.prefs.undo == 0 {
-                        "确认后立刻删除，无法撤销".to_owned()
-                    } else {
-                        format!("确认后 {} 秒内可以撤销", self.prefs.undo)
-                    };
-                    let msg = format!("删除 {}？\n共 {f} 个文件、{d} 个目录。{hint}。", e.path);
-                    self.show(Modal::Confirm(id, Job::Delete(e.path, f + d), msg), w, cx)
-                }
-            }
-            Msg::Error(s) => self.error(s),
             Msg::Tick => {
                 if self
                     .toast
@@ -846,7 +993,7 @@ impl Rusth {
                     }
                 }
                 for (id, j) in due {
-                    self.job(id, j)
+                    self.job(id, j);
                 }
                 self.refresh = (self.refresh + 1) % 4;
                 if self.refresh == 0 && self.current().is_some_and(|s| s.term.online) {

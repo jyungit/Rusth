@@ -16,6 +16,7 @@ pub struct Prefs {
     pub sidebar: bool,
     pub commands: bool,
     pub follow: bool,
+    pub parent_single_click: bool,
     pub undo: u8,
     pub history: Vec<Command>,
     pub favorites: BTreeMap<String, Vec<String>>,
@@ -31,6 +32,7 @@ impl Default for Prefs {
             sidebar: true,
             commands: false,
             follow: true,
+            parent_single_click: false,
             undo: 6,
             history: vec![],
             favorites: Default::default(),
@@ -143,6 +145,17 @@ mod tests {
         );
         assert!(!valid_name(".."));
         assert!(!valid_name("a/b"))
+    }
+    #[test]
+    fn parent_click_defaults_to_double_and_persists() {
+        let mut p: Prefs = serde_json::from_str(r#"{"follow":false}"#).unwrap();
+        assert!(!p.parent_single_click);
+        p.parent_single_click = true;
+        let dir = tempfile::tempdir().unwrap();
+        p.save(dir.path()).unwrap();
+        let saved = Prefs::load(dir.path()).unwrap();
+        assert!(saved.parent_single_click);
+        assert!(!saved.follow);
     }
     #[test]
     fn commands_and_files_share_the_saved_file_width() {
