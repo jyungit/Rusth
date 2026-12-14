@@ -43,6 +43,111 @@ fn click_modified(
     );
 }
 
+fn check_context_menus(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
+    click(w, c, 910., 510., MouseButton::Left, 1);
+    for (x, y, index) in [(755., 219., 2), (890., 163., 0)] {
+        click(w, c, x, y, MouseButton::Right, 1);
+        let a = view.read(c);
+        let t = a.current().unwrap();
+        assert!(
+            matches!(&a.popup, Some((Popup::Entry(entry), MenuAnchor::Pointer(pos)))
+            if entry.path == t.files[index].path && *pos == point(px(x), px(y)))
+        );
+        assert_eq!(t.selection.cursor, Some(index));
+    }
+    for (x, y) in [(110., 300.), (420., 180.)] {
+        click(w, c, x, y, MouseButton::Right, 1);
+        assert!(
+            matches!(view.read(c).popup, Some((Popup::Terminal, MenuAnchor::Pointer(pos)))
+            if pos == point(px(x), px(y)))
+        );
+    }
+    click(w, c, 910., 510., MouseButton::Right, 1);
+    assert!(matches!(view.read(c).popup, Some((Popup::Files, _))));
+    // The status bar has no context menu.
+    click(w, c, 435., 628., MouseButton::Right, 1);
+    assert!(view.read(c).popup.is_none());
+
+    click(w, c, 110., 300., MouseButton::Right, 1);
+    click(w, c, 755., 219., MouseButton::Left, 1);
+    let a = view.read(c);
+    assert!(a.popup.is_none());
+    assert_eq!(a.current().unwrap().selection.cursor, Some(0));
+}
+
+fn check_path_dropdown(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    let host = view.read(c).current().unwrap().host().to_lowercase();
+    let path = view.read(c).current().unwrap().path.clone();
+    let saved = |c: &App| {
+        view.read(c)
+            .prefs
+            .favorites
+            .get(&host)
+            .is_some_and(|v| v.contains(&path))
+    };
+    click(w, c, 800., 102., MouseButton::Left, 1);
+    assert!(view.read(c).editing_path && !saved(c));
+    // Even without any saved paths, the current directory has its own toggle.
+    click(w, c, 905., 143., MouseButton::Left, 1);
+    assert!(saved(c) && view.read(c).editing_path);
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("path-saved.png"))
+        .unwrap();
+    w.dispatch_keystroke(Keystroke::parse("down").unwrap(), c);
+    assert_eq!(
+        view.read(c).fav_index,
+        None,
+        "current directory duplicated in favorites"
+    );
+    click(w, c, 905., 143., MouseButton::Left, 1);
+    assert!(!saved(c));
+    w.dispatch_keystroke(Keystroke::parse("ctrl-d").unwrap(), c);
+    assert!(saved(c));
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    assert!(!view.read(c).editing_path);
+}
+
+fn check_filtered_favorites(
+    view: &Entity<Rusth>,
+    w: &mut Window,
+    c: &mut App,
+    root: &std::path::Path,
+) {
+    click(w, c, 910., 510., MouseButton::Left, 1);
+    w.dispatch_keystroke(Keystroke::parse("ctrl-l").unwrap(), c);
+    w.draw(c).clear(c);
+    assert!(view.read(c).editing_path);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("path-favorites.png"))
+        .unwrap();
+    w.dispatch_keystroke(Keystroke::parse("down").unwrap(), c);
+    assert_eq!(view.read(c).fav_index, Some(0));
+    view.read(c)
+        .path_input
+        .clone()
+        .update(c, |f, c| f.set("no-match", c));
+    click(w, c, 905., 143., MouseButton::Left, 1);
+    let a = view.read(c);
+    let host = a.current().unwrap().host().to_lowercase();
+    assert_eq!(
+        a.prefs.favorites[&host],
+        ["/missing", "/projects/rusth/src"]
+    );
+    assert_eq!(a.path_input.read(c).content.as_ref(), "no-match");
+    assert_eq!(a.fav_index, None);
+    // Removing another favorite must not navigate or dismiss the dropdown.
+    a.path_input.clone().update(c, |f, c| f.set("", c));
+    click(w, c, 905., 174., MouseButton::Left, 1);
+    let a = view.read(c);
+    assert_eq!(a.prefs.favorites[&host], ["/missing"]);
+    assert!(a.editing_path && a.current().unwrap().listing.is_none());
+    assert_eq!(a.current().unwrap().path, "/missing");
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+}
+
 impl Rusth {
     pub(super) fn smoke(w: &Window, cx: &mut Context<Self>) {
         let Some(port) = std::env::var("RUSTH_SMOKE_PORT")
@@ -72,6 +177,12 @@ impl Rusth {
                     let width = f32::from(w.viewport_size().width);
                     if step == 14 { w.dispatch_keystroke(Keystroke::parse("ctrl-f").unwrap(), c); }
                     if step == 15 { click(w, c, width / 2. + ((width - 60.).min(1180.) / 2.) - 18., 90., MouseButton::Left, 1); }
+                    if step == 41 { check_path_dropdown(&weak.upgrade().unwrap(), w, c, &path); }
+                    if step == 57 {
+                        let view = weak.upgrade().unwrap();
+                        check_context_menus(&view, w, c);
+                        check_filtered_favorites(&view, w, c, &path);
+                    }
                     if step == 30 {w.dispatch_keystroke(Keystroke::parse("f2").unwrap(),c); return;}
                     if step == 1 { w.dispatch_keystroke(Keystroke::parse("ctrl-n").unwrap(), c); return; }
                     if (6..=9).contains(&step) {

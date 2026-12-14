@@ -421,11 +421,6 @@ impl Rusth {
         if commands {
             return self.job_footer(panel.child(self.command_panel(cx)), t, cx);
         }
-        let favorite = self
-            .prefs
-            .favorites
-            .get(&t.host().to_lowercase())
-            .is_some_and(|v| v.contains(&t.path));
         let path = t.path.clone();
         let mut nav = row()
             .px(px(8.))
@@ -436,29 +431,6 @@ impl Rusth {
         if self.editing_path {
             nav = nav.child(self.field_box(&self.path_input, w, cx))
         } else {
-            for (direction, icon, title) in [
-                (Navigate::Back, "arrow-left", "后退 · Alt+←"),
-                (Navigate::Forward, "arrow-right", "前进 · Alt+→"),
-            ] {
-                nav = if t.directories.target(direction).is_some() {
-                    nav.child(
-                        self.ib(cx, title, icon, false, move |a, w, c| {
-                            w.focus(&a.file_focus, c);
-                            a.history(id, direction);
-                        })
-                        .size(px(24.)),
-                    )
-                } else {
-                    nav.child(
-                        row()
-                            .size(px(24.))
-                            .flex_shrink_0()
-                            .justify_center()
-                            .opacity(0.45)
-                            .child(ico(icon, 15., p.quiet)),
-                    )
-                };
-            }
             let parts = path
                 .split('/')
                 .filter(|s| !s.is_empty())
@@ -489,7 +461,7 @@ impl Rusth {
                     prefix.clone()
                 };
                 let hint = if current {
-                    format!("{to} · 编辑路径 · Ctrl+L")
+                    format!("{to} · 编辑路径与收藏 · Ctrl+L")
                 } else {
                     to.clone()
                 };
@@ -520,17 +492,11 @@ impl Rusth {
             }
             nav = nav.child(crumb)
         }
-        nav = nav
-            .child(
-                self.ib(cx, "收藏目录 · Ctrl+D", "star", favorite, |a, _, _| {
-                    a.favorite()
-                }),
-            )
-            .child(
-                self.ib(cx, "在终端打开", "terminal", false, move |a, w, c| {
-                    a.open_cwd(&path, w, c)
-                }),
-            );
+        nav = nav.child(
+            self.ib(cx, "在终端打开", "terminal", false, move |a, w, c| {
+                a.open_cwd(&path, w, c)
+            }),
+        );
         panel = panel.child(nav);
         let visible = self.visible_files(cx);
         let count = visible.len();
@@ -736,58 +702,92 @@ impl Rusth {
             }
             panel = panel.child(local)
         }
+        panel = self.job_footer(panel, t, cx);
         if self.editing_path {
-            let favs = self.favorites(cx);
-            if !favs.is_empty() {
-                let mut drop = col()
-                    .id("favorites")
-                    .absolute()
-                    .top(px(if self.filter_open { 123. } else { 79. }))
-                    .left(px(8.))
-                    .right(px(64.))
-                    .max_h(px(230.))
-                    .overflow_y_scroll()
-                    .bg(rgb(p.raised))
-                    .occlude()
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .rounded(px(7.))
-                    .shadow_lg()
-                    .p(px(4.));
-                for (i, s) in favs.into_iter().enumerate() {
-                    let path = s.clone();
-                    let remove = s.clone();
-                    let host = t.host().to_lowercase();
-                    drop = drop.child(
-                        action(cx, ("fav", i), move |a, w, c| {
-                            a.editing_path = false;
-                            w.focus(&a.file_focus, c);
-                            a.browse(id, path.clone())
-                        })
-                        .h(px(30.))
-                        .flex_shrink_0()
-                        .px(px(6.))
-                        .when(self.fav_index == Some(i), |v| v.bg(rgb(p.soft)))
-                        .hover(move |s| s.bg(rgb(p.hover)))
-                        .child(label(s, 12., p.text).flex_1().truncate())
-                        .child(self.ib(
-                            cx,
-                            "取消收藏",
-                            "x",
-                            false,
-                            move |a, _, _| {
-                                if let Some(v) = a.prefs.favorites.get_mut(&host) {
-                                    v.retain(|v| v != &remove)
-                                }
-                                a.store()
-                            },
-                        )),
-                    )
-                }
-                panel = panel.child(drop)
-            }
+            panel = panel.child(self.path_dropdown(t, cx));
         }
-        self.job_footer(panel, t, cx)
+        panel
+    }
+    fn path_dropdown(&self, t: &Session, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let id = t.id;
+        let favorites = self.prefs.favorites.get(&t.host().to_lowercase());
+        let path_row = |path: String, index: Option<usize>| {
+            let item = if let Some(i) = index {
+                let target = path.clone();
+                action(cx, ("fav", i), move |a, w, c| {
+                    a.editing_path = false;
+                    w.focus(&a.file_focus, c);
+                    a.browse(id, target.clone())
+                })
+                .when(self.fav_index == Some(i), |v| v.bg(rgb(p.soft)))
+                .hover(move |s| s.bg(rgb(p.hover)))
+            } else {
+                row().id("current-directory")
+            };
+            let item = item
+                .h(px(30.))
+                .flex_shrink_0()
+                .pl(px(6.))
+                .gap(px(6.))
+                .rounded(px(5.));
+            if path.is_empty() {
+                return item.child(label("尚未加载", 12., p.dim));
+            }
+            let saved = favorites.is_some_and(|v| v.contains(&path));
+            let text: SharedString = path.clone().into();
+            item.child(
+                label(text.clone(), 12., p.text)
+                    .id("path-label")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .tooltip(move |_, c| c.new(|_| Hint(text.clone(), p)).into()),
+            )
+            .child(
+                action(cx, "toggle-favorite", move |a, _, _| {
+                    a.toggle_favorite(path.clone())
+                })
+                .aria_label(if saved { "取消收藏" } else { "收藏" })
+                .size(px(28.))
+                .flex_shrink_0()
+                .justify_center()
+                .rounded(px(5.))
+                .hover(move |s| s.bg(rgb(p.soft)))
+                .child(if saved {
+                    ico("star-filled", 14., p.warn)
+                } else {
+                    ico("star", 14., p.dim)
+                }),
+            )
+        };
+        let drop = col()
+            .absolute()
+            .top(px(if self.filter_open { 123. } else { 79. }))
+            .left(px(8.))
+            .right(px(36.))
+            .bg(rgb(p.raised))
+            .occlude()
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(px(7.))
+            .shadow_lg()
+            .p(px(4.))
+            .child(path_row(t.path.clone(), None));
+        let favs = self.other_favorites(cx);
+        if favs.is_empty() {
+            return drop;
+        }
+        let mut list = col()
+            .id("favorites")
+            .border_t_1()
+            .border_color(rgb(p.line))
+            .max_h(px(181.))
+            .overflow_y_scroll();
+        for (i, path) in favs.into_iter().enumerate() {
+            list = list.child(path_row(path, Some(i)));
+        }
+        drop.child(list)
     }
     fn job_footer(&self, mut panel: Div, t: &Session, cx: &Context<Self>) -> Div {
         let id = t.id;
@@ -1199,10 +1199,9 @@ impl Rusth {
         };
         w.focus(&f, cx)
     }
-    fn favorite(&mut self) {
+    fn toggle_favorite(&mut self, path: String) {
         let Some(t) = self.current() else { return };
         let key = t.host().to_lowercase();
-        let path = t.path.clone();
         if path.is_empty() {
             return;
         }
@@ -1213,19 +1212,21 @@ impl Rusth {
             v.insert(0, path);
             v.truncate(30);
         }
+        self.fav_index = None;
         self.store()
     }
-    fn favorites(&self, cx: &App) -> Vec<String> {
+    fn other_favorites(&self, cx: &App) -> Vec<String> {
         let q = self.path_input.read(cx).content.to_lowercase();
         let Some(t) = self.current() else {
             return vec![];
         };
+        let show_all = q == t.path.to_lowercase();
         self.prefs
             .favorites
             .get(&t.host().to_lowercase())
             .map(|v| {
                 v.iter()
-                    .filter(|s| q == t.path.to_lowercase() || s.to_lowercase().contains(&q))
+                    .filter(|s| **s != t.path && (show_all || s.to_lowercase().contains(&q)))
                     .cloned()
                     .collect()
             })
@@ -1240,22 +1241,28 @@ impl Rusth {
             w.focus(&self.path_input.read(cx).focus_handle.clone(), cx)
         }
     }
-    pub(super) fn path_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn path_key(
+        &mut self,
+        keystroke: &Keystroke,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.path_input.read(cx).composing() {
             return;
         }
-        let list = self.favorites(cx);
+        let Some(t) = self.current() else { return };
+        let key = keystroke.key.as_str();
+        let list = self.other_favorites(cx);
         let n = list.len();
         match key {
+            "d" if keystroke.modifiers.control => self.toggle_favorite(t.path.clone()),
             "escape" => self.editing_path = false,
             "enter" => {
                 let v = self
                     .fav_index
                     .and_then(|i| list.get(i).cloned())
                     .unwrap_or_else(|| self.path_input.read(cx).content.to_string());
-                if let Some(t) = self.current() {
-                    self.browse(t.id, prefs::resolve(&t.path, &v, &t.home))
-                }
+                self.browse(t.id, prefs::resolve(&t.path, &v, &t.home));
                 self.editing_path = false
             }
             "up" | "down" if n > 0 => {
@@ -1356,7 +1363,7 @@ impl Rusth {
             "f7" => self.show(Modal::Name(id, None), w, cx),
             "delete" => self.delete_selected(w, cx),
             "backspace" => self.up(),
-            "d" if ctrl => self.favorite(),
+            "d" if ctrl => self.toggle_favorite(t.path.clone()),
             "l" if ctrl => self.edit_path(w, cx),
             "f" if ctrl => self.toggle_filter(w, cx),
             "v" if ctrl => match rusth_core::clipboard::file_paths() {

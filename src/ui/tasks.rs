@@ -6,69 +6,39 @@ impl Rusth {
         let p = self.p;
         let id = t.id;
         let count = t.tasks.len() + usize::from(t.job.is_some());
-        let mut footer = row()
+        let footer = row()
             .h(px(34.))
             .px(px(6.))
             .flex_shrink_0()
-            .gap(px(4.))
             .border_t_1()
-            .border_color(rgb(p.line));
-        if !self.prefs.commands {
-            let (icon, state, color) = if !self.prefs.follow {
-                ("unlink", "未跟随", p.dim)
-            } else if t.at_terminal_directory() && !t.cwd.is_empty() {
-                ("link", "跟随终端", p.accent)
-            } else if t.pending_cwd.is_some() || t.listing.as_ref().is_some_and(|l| l.path == t.cwd)
-            {
-                ("refresh-cw", "同步中", p.info)
-            } else {
-                ("unlink", "目录不同", p.warn)
-            };
-            let hint = if self.prefs.follow && t.at_terminal_directory() {
-                "取消跟随"
-            } else {
-                "跟随终端目录"
-            };
-            let tip = format!("{hint} · {}", t.cwd);
-            footer = footer.child(
-                action(cx, "follow-cwd", |a, _, _| a.follow_terminal())
-                    .aria_label(hint)
-                    .h(px(26.))
-                    .px(px(6.))
-                    .gap(px(5.))
-                    .rounded(px(5.))
-                    .hover(move |s| s.bg(rgb(p.hover)))
-                    .child(ico(icon, 14., color))
-                    .child(label(state, 12., color))
-                    .tooltip(move |_, c| c.new(|_| Hint(tip.clone().into(), p)).into()),
+            .border_color(rgb(p.line))
+            .justify_end()
+            .child(
+                action(cx, "task-center", move |a, w, c| {
+                    if let Some(t) = a.tab(id) {
+                        t.tasks_open = !t.tasks_open;
+                    }
+                    a.editing_path = false;
+                    w.focus(&a.file_focus, c);
+                })
+                .aria_label("传输任务中心")
+                .h(px(26.))
+                .px(px(7.))
+                .gap(px(5.))
+                .rounded(px(5.))
+                .when(t.tasks_open, |v| v.bg(rgb(p.soft)))
+                .hover(move |s| s.bg(rgb(p.hover)))
+                .child(ico(
+                    "list",
+                    15.,
+                    if t.tasks_open { p.accent } else { p.dim },
+                ))
+                .child(label(
+                    format!("任务  {count}"),
+                    12.,
+                    if t.tasks_open { p.accent } else { p.dim },
+                )),
             );
-        }
-        footer = footer.child(spacer()).child(
-            action(cx, "task-center", move |a, w, c| {
-                if let Some(t) = a.tab(id) {
-                    t.tasks_open = !t.tasks_open;
-                }
-                a.editing_path = false;
-                w.focus(&a.file_focus, c);
-            })
-            .aria_label("传输任务中心")
-            .h(px(26.))
-            .px(px(7.))
-            .gap(px(5.))
-            .rounded(px(5.))
-            .when(t.tasks_open, |v| v.bg(rgb(p.soft)))
-            .hover(move |s| s.bg(rgb(p.hover)))
-            .child(ico(
-                "list",
-                15.,
-                if t.tasks_open { p.accent } else { p.dim },
-            ))
-            .child(label(
-                format!("任务  {count}"),
-                12.,
-                if t.tasks_open { p.accent } else { p.dim },
-            )),
-        );
         if t.tasks_open {
             let mut list = col()
                 .id(("task-list", id))

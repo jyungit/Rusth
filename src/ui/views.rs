@@ -685,7 +685,7 @@ impl Rusth {
             return;
         }
         if self.editing_path && self.path_input.read(cx).focus_handle.is_focused(w) {
-            self.path_key(key, w, cx);
+            self.path_key(k, w, cx);
             return;
         }
         // Vim, tmux and other alternate-screen programs own their control keys.

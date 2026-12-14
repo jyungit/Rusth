@@ -857,14 +857,18 @@ impl Rusth {
         div()
             .absolute()
             .inset_0()
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|a, _, _, c| {
+            // The menu occludes its own bounds. Outside, let only a right press
+            // reach the underlying target so it can open its menu in the same event.
+            .capture_any_mouse_down(cx.listener(|a, e: &MouseDownEvent, _, c| {
+                if e.button != MouseButton::Right {
+                    c.stop_propagation();
+                }
+                if matches!(e.button, MouseButton::Left | MouseButton::Right) {
                     a.popup = None;
-                    c.notify()
-                }),
-            )
+                    c.notify();
+                }
+            }))
+            .on_scroll(|_, _, c| c.stop_propagation())
             .child(
                 placement.snap_to_window_with_margin(px(10.)).child(
                     menu.max_h(
