@@ -314,6 +314,69 @@ pub struct SshSession {
     input: tokio::sync::mpsc::Sender<TerminalCommand>,
 }
 
+/// A fresh Bash shell with per-command markers for the Agent terminal.
+pub fn agent_shell(nonce: uuid::Uuid) -> String {
+    // PS0 is expanded after reading a complete command, before execution.
+    // PROMPT_COMMAND captures $? before the next interactive prompt.
+    format!(
+        r#"env HISTFILE=/dev/null 'PS1=\u@\h:\w\$ ' 'PS0=\e]777;{nonce};C\a' 'PROMPT_COMMAND=printf "\033]777;{nonce};D;%d\007" "$?"' bash --noprofile --norc -i"#
+    )
+}
+
+/// Secondary PTYs own their channel reader. ClientHandler only forwards the
+/// primary terminal, so these bytes never reach the user's original tab.
+pub struct AgentPty(russh::Channel<russh::client::Msg>);
+
+impl SshSession {
+    pub async fn agent_pty(&self, nonce: uuid::Uuid) -> Result<AgentPty> {
+        let mut ch = self.handle.channel_open_session().await?;
+        ch.request_pty(true, "xterm-256color", 100, 30, 0, 0, &[])
+            .await?;
+        if !matches!(ch.wait().await, Some(russh::ChannelMsg::Success)) {
+            let _ = ch.close().await;
+            return Err(CoreError::Channel("服务器拒绝了独立 PTY".into()));
+        }
+        ch.exec(true, format!("exec {}", agent_shell(nonce)))
+            .await?;
+        Ok(AgentPty(ch))
+    }
+}
+
+impl AgentPty {
+    pub async fn read(&mut self) -> Result<Option<Vec<u8>>> {
+        use russh::ChannelMsg;
+        loop {
+            match self.0.wait().await {
+                Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                    return Ok(Some(data.to_vec()))
+                }
+                Some(ChannelMsg::Failure) => {
+                    return Err(CoreError::Channel("服务器拒绝启动 Agent Shell".into()))
+                }
+                Some(
+                    ChannelMsg::Close
+                    | ChannelMsg::Eof
+                    | ChannelMsg::ExitStatus { .. }
+                    | ChannelMsg::ExitSignal { .. },
+                )
+                | None => return Ok(None),
+                _ => (),
+            }
+        }
+    }
+    pub async fn write(&self, data: Vec<u8>) -> Result<()> {
+        self.0.data_bytes(data).await?;
+        Ok(())
+    }
+    pub async fn resize(&self, columns: u32, rows: u32) -> Result<()> {
+        self.0.window_change(columns, rows, 0, 0).await?;
+        Ok(())
+    }
+    pub async fn close(&self) {
+        let _ = self.0.close().await;
+    }
+}
+
 /// 逐把试私钥。`skip_unloadable` 给“没指名私钥、按 ~/.ssh 默认身份来”那一路：
 /// 列表里读不了的那把（格式不认识、没权限）跳过接着试下一把，不该拉爆整次连接；
 /// 用户明确填了路径时读不了就直接报错——那个原因才是他要看的。

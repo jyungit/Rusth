@@ -8,6 +8,7 @@ pub struct Command {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    pub mcp_enabled: bool,
     pub theme: usize,
     pub cursor: usize,
     pub divider: usize,
@@ -24,6 +25,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            mcp_enabled: false,
             theme: 0,
             cursor: 0,
             divider: 1,

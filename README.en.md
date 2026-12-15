@@ -17,6 +17,8 @@ Choose `Rusth-<version>-windows-x64-Setup.exe` or extract the ZIP under [Release
 - In **命令**, click a command to insert it or use the send button to run it. Click a marker along the terminal edge to revisit earlier output.
 - **Ctrl+Tab** changes sessions. **Ctrl+B** toggles the sidebar. Use **Ctrl+Shift+B** while tmux or Vim owns the alternate screen.
 
+Click the MCP icon beside the connection search box to enable the local server. Open **配置指南** to configure `rusth-mcp.exe` as a stdio MCP server. Ask your agent to request access using part of a connection name, hostname or IP address or right-click a host card and choose **Agent 控制**. Compare the pairing ID before approving shell access. The separate Bash terminal shows live output and supports pause, takeover and stop. See the [setup guide](docs/usage.md#agent-终端).
+
 Saved credentials use Windows DPAPI. Command history and connection details are stored locally in readable form. Avoid putting secrets in commands. See [security and private reporting](SECURITY.md).
 
 ## Build on Windows

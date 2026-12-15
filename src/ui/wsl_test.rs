@@ -1,5 +1,6 @@
 //! Windows GPUI end-to-end checks against a dedicated WSL OpenSSH instance.
 use super::*;
+use crate::agent::Control;
 use sha2::{Digest, Sha256};
 use std::{env, fs};
 
@@ -11,6 +12,7 @@ struct Trial {
     key: String,
     fingerprint: String,
     pi: bool,
+    agent: bool,
     motion: bool,
     hash: String,
 }
@@ -45,6 +47,7 @@ impl Trial {
             fingerprint: env::var("RUSTH_WSL_FP").unwrap(),
             motion: env::var("RUSTH_WSL_MOTION").as_deref() == Ok("1"),
             pi: env::var("RUSTH_WSL_PI").as_deref() == Ok("1"),
+            agent: env::var("RUSTH_WSL_AGENT").as_deref() == Ok("1"),
             hash: format!("{:x}", Sha256::digest(payload)),
         })
     }
@@ -227,7 +230,7 @@ impl Rusth {
                         }
                         if let Some(name) = capture {
                             // Wait one tick after the hidden window starts the overlay fade.
-                            if matches!(name, "properties" | "commands-menu")
+                            if matches!(name, "properties" | "commands-menu" | "agent-access")
                                 && overlay_drawn_at != Some(step)
                             {
                                 w.draw(c).clear(c);
@@ -242,7 +245,7 @@ impl Rusth {
                         if advance {
                             eprintln!("WSL step {step} ok ({:?})", since.elapsed());
                             panel_mouse(step, w, c);
-                            if step == 108 {
+                            if step == 108 || step == 123 {
                                 fs::write(
                                     trial.root.join("PASSED"),
                                     format!(
@@ -256,7 +259,14 @@ impl Rusth {
                                 c.quit();
                                 return true;
                             }
-                            step += 1;
+                            step = match step {
+                                1 if trial.agent => 117,
+                                120 => 2,
+                                3 if trial.agent => 115,
+                                116 => 109,
+                                114 => 121,
+                                _ => step + 1,
+                            };
                             since = Instant::now();
                         }
                         false
@@ -316,7 +326,30 @@ impl Rusth {
                     self.fields[i].update(c, |f, c| f.set(v, c));
                 }
                 self.save = false;
-                self.confirm(true, w, c);
+                self.confirm(!run.agent, w, c);
+            }
+            117 => {
+                wait!(self.modal.is_none() && !self.connections.is_empty());
+                assert!(self.mcp.is_none());
+                self.toggle_mcp(c);
+                assert!(self.mcp.is_some());
+                fs::write(run.root.join("mcp-ready"), "ready").unwrap();
+            }
+            118 => {
+                wait!(matches!(self.modal, Some(Modal::Access(_))));
+                assert!(self.sessions.is_empty());
+                self.cancel_modal(w, c);
+            }
+            119 => {
+                wait!(matches!(self.modal, Some(Modal::Access(_))));
+                assert!(self.sessions.is_empty());
+                self.toast = None;
+                capture = Some("agent-access");
+                key = Some("enter");
+            }
+            120 => {
+                assert!(matches!(self.modal, Some(Modal::Access(_))));
+                self.confirm(false, w, c);
             }
             2 => {
                 let Some(Modal::Host(_, h, false)) = &self.modal else {
@@ -326,6 +359,15 @@ impl Rusth {
                 assert_eq!(h.port, run.port);
                 assert_eq!(h.fingerprint.trim_end_matches('='), run.fingerprint);
                 self.confirm(false, w, c);
+            }
+            3 if run.agent => {
+                wait!(t.is_some_and(|s| s.agent.is_some()));
+                assert_eq!(self.sessions.len(), 2);
+                assert!(self.sessions[0].open_agent_on_connect.is_none());
+                assert_eq!(
+                    t.unwrap().agent.as_ref().unwrap().parent,
+                    self.sessions[0].id
+                );
             }
             3 => {
                 wait!(prompt && idle && has("demo") && t.unwrap().path == run.home);
@@ -557,7 +599,14 @@ impl Rusth {
             }
             48 => {
                 if !t.unwrap().reconnecting && t.unwrap().failed.is_some() {
-                    self.start(t.unwrap().c.clone(), None, Some(id), None, w, c);
+                    self.start(
+                        t.unwrap().c.clone(),
+                        None,
+                        Some(LoginTarget::Replace(id)),
+                        None,
+                        w,
+                        c,
+                    );
                     return (false, None, None);
                 }
                 wait!(prompt && idle && has("demo"));
@@ -998,6 +1047,85 @@ impl Rusth {
                     .files
                     .iter()
                     .any(|file| file.name.starts_with(".rusth-upload-")));
+            }
+            121 => {
+                let Some(Modal::Access(ref mut access)) = self.modal else {
+                    return (false, None, None);
+                };
+                assert_eq!(access.reusable, Some(self.sessions[0].id));
+                access.independent = false;
+                access.switch = false;
+                access.duration = 1;
+                self.confirm(false, w, c);
+                assert_eq!(self.active, id);
+                assert_eq!(self.sessions.len(), 3);
+                assert!(self.sessions[0]
+                    .agent
+                    .as_ref()
+                    .unwrap()
+                    .grant
+                    .unwrap()
+                    .expires
+                    .is_some());
+            }
+            122 => {
+                wait!(run.root.join("reused").exists());
+                assert!(self.sessions[0].term.screen().contains("REUSED-OK"));
+                self.toggle_mcp(c);
+                assert!(self.mcp.is_none() && !self.sessions[0].term.read_only);
+                assert!(!Prefs::load(&run.root).unwrap().mcp_enabled);
+            }
+            123 => {
+                wait!(run.root.join("disabled").exists() && self.sessions[0].agent.is_none());
+                assert!(self.sessions[0].term.online);
+            }
+            115 => {
+                wait!(t.unwrap().agent.as_ref().unwrap().control == Control::Manual);
+                self.open_host_agent(self.connections[0].clone(), w, c);
+                assert_eq!(self.sessions.len(), 3);
+            }
+            116 => {
+                let agent = t.unwrap().agent.as_ref().unwrap();
+                wait!(agent.output.ready && agent.control == Control::Waiting);
+                self.toast = None;
+                capture = Some("agent-waiting");
+            }
+            109 => {
+                assert!(self.modal.is_none());
+                let a = t.unwrap().agent.as_ref().unwrap();
+                wait!(
+                    a.control == Control::Pending
+                        && a.output.ready
+                        && fs::read_to_string(run.root.join("pair")).is_ok_and(|s| s == a.pairing)
+                );
+                capture = Some("agent-request");
+            }
+            110 => self.change_control(id, Control::Active, c),
+            111 => {
+                wait!(
+                    screen.contains("Rusth GPUI")
+                        && t.unwrap().agent.as_ref().unwrap().output.running
+                );
+                assert!(!self.sessions[0].term.screen().contains("Rusth GPUI"));
+                capture = Some("agent-running");
+            }
+            112 => {
+                wait!(run.root.join("pause").exists());
+                self.change_control(id, Control::Paused, c);
+            }
+            113 => {
+                wait!(run.root.join("take").exists());
+                self.change_control(id, Control::Manual, c);
+                self.send("echo MANUAL-$((5+4))\r");
+            }
+            114 => {
+                wait!(screen.lines().any(|l| l == "MANUAL-9") && run.root.join("revoked").exists());
+                assert!(self
+                    .prefs
+                    .history
+                    .iter()
+                    .all(|e| !e.command.contains("hello.py") && !e.command.contains("sleep 20")));
+                capture = Some("agent-manual");
             }
             _ => unreachable!(),
         }

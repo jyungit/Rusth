@@ -17,6 +17,9 @@ impl Rusth {
     }
     pub(super) fn clear(&mut self) {
         if let Some(t) = self.sessions.iter_mut().find(|s| s.id == self.active) {
+            if t.term.read_only {
+                return;
+            }
             t.term.write(b"\x1b[3J\x1b[2J\x1b[H", &self.prefs, self.p);
             t.term.raw(vec![12])
         }
@@ -73,7 +76,7 @@ impl Rusth {
             let active = id == self.active;
             let n = self.sessions[..index]
                 .iter()
-                .filter(|v| v.c.id == s.c.id)
+                .filter(|v| v.c.id == s.c.id && v.agent.is_none())
                 .count();
             let mut name = s.c.name.clone();
             if self
@@ -83,10 +86,18 @@ impl Rusth {
             {
                 name += &format!(" · {}", s.c.host)
             }
-            if n > 0 {
+            if s.agent.is_some() {
+                name = format!("Agent · {name}")
+            } else if n > 0 {
                 name += &format!(" #{}", n + 1)
             }
-            let status = if s.term.online {
+            let status = if s
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.locked() && a.output.running)
+            {
+                p.info
+            } else if s.term.online {
                 p.accent
             } else if s.failed.is_some() {
                 p.bad
@@ -186,7 +197,7 @@ impl Rusth {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            .when(self.active != 0, |bar| {
+            .when(self.current().is_some_and(|t| t.agent.is_none()), |bar| {
                 bar.child(self.ib(
                     cx,
                     "切换侧栏 · Ctrl+B",
@@ -495,7 +506,14 @@ impl Rusth {
                     .w(px(width))
                     .gap(px(18.))
                     .pb(px(40.))
-                    .child(row().justify_between().child(heading).child(search))
+                    .child(
+                        row().justify_between().child(heading).child(
+                            row()
+                                .gap(px(10.))
+                                .child(self.menu_button(cx, "MCP 服务器", "mcp", Popup::Mcp))
+                                .child(search),
+                        ),
+                    )
                     .child(grid)
                     .child(footer),
             )
@@ -513,7 +531,13 @@ impl Rusth {
             .text_color(rgb(p.quiet))
             .text_size(px(11.));
         if let Some(t) = self.current() {
-            let (state, color) = if t.term.online {
+            let (state, color) = if t
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.control == crate::agent::Control::Stopped)
+            {
+                ("已停止", p.dim)
+            } else if t.term.online {
                 ("已连接", p.accent)
             } else if t.failed.is_some() {
                 ("已断开", p.bad)
@@ -525,7 +549,11 @@ impl Rusth {
             bar = bar
                 .child(dot(color))
                 .child(state)
-                .child("│ SSH / PTY + SFTP │")
+                .child(if t.agent.is_some() {
+                    "│ SSH / PTY │"
+                } else {
+                    "│ SSH / PTY + SFTP │"
+                })
                 .child(
                     label(t.host(), 11., p.dim)
                         .font_family("Consolas")
@@ -622,7 +650,9 @@ impl Rusth {
             }
             match key {
                 "escape" => self.cancel_modal(w, cx),
-                "enter" => self.confirm(false, w, cx),
+                "enter" if !matches!(self.modal, Some(Modal::Access(_))) => {
+                    self.confirm(false, w, cx)
+                }
                 "tab" if !self.fields.is_empty() => {
                     let i = self
                         .fields
@@ -710,7 +740,9 @@ impl Rusth {
         } else if id == 0 {
             return;
         } else if ctrl && key == "b" && app_shortcuts {
-            self.toggle_side(w, cx)
+            if self.current().is_some_and(|t| t.agent.is_none()) {
+                self.toggle_side(w, cx)
+            }
         } else if ctrl && key == "w" && app_shortcuts {
             self.request_close(id, w, cx)
         } else if self.file_focus.is_focused(w) {
@@ -764,7 +796,16 @@ impl Render for Rusth {
         });
         let p = self.p;
         let main = if let Some(t) = self.current() {
-            self.workspace(t, w, cx).into_any_element()
+            let workspace = self.workspace(t, w, cx);
+            if let Some(agent) = &t.agent {
+                col()
+                    .size_full()
+                    .child(self.agent_bar(t, agent, cx))
+                    .child(div().relative().flex_1().min_h_0().child(workspace))
+                    .into_any_element()
+            } else {
+                workspace.into_any_element()
+            }
         } else {
             self.vault(w, cx).into_any_element()
         };
@@ -923,7 +964,9 @@ impl EntityInputHandler for Rusth {
         cx: &mut Context<Self>,
     ) {
         if let Some(t) = self.terminal() {
-            t.composition = s.into()
+            if !t.read_only {
+                t.composition = s.into()
+            }
         }
         cx.notify()
     }

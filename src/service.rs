@@ -40,6 +40,7 @@ pub enum Inspection {
     Delete(Vec<String>, usize, usize),
 }
 pub enum Msg {
+    Agent(uuid::Uuid, uuid::Uuid, crate::agent::Event),
     Ssh(Id, SessionEvent),
     Connected(Id, mpsc::UnboundedSender<Input>),
     Trust(Id, HostKeyInfo, bool),

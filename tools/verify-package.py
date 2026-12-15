@@ -15,7 +15,7 @@ def verify(folder):
     if checksums.read_text(encoding='utf-8').splitlines() != expected:
         raise ValueError('SHA256SUMS.txt mismatch')
     with ZipFile(archive) as z:
-        sources = ['target/release/rusth.exe', 'docs/usage.md', 'LICENSE', 'target/THIRD-PARTY-NOTICES.txt']
+        sources = ['target/release/rusth.exe', 'target/release/rusth-mcp.exe', 'docs/usage.md', 'LICENSE', 'target/THIRD-PARTY-NOTICES.txt']
         if sorted(z.namelist()) != sorted(Path(src).name for src in sources):
             raise ValueError('Unexpected ZIP contents')
         for src in map(Path, sources):

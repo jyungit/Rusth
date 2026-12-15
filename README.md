@@ -29,6 +29,7 @@ Rusth 使用 GPUI 的 GPU 加速渲染。查看持续刷新的日志时，终端
 2. **处理文件** · 开启目录跟随后，文件页会跟随 Shell 的工作目录。拖入文件即可上传，右键可以下载、查看属性或在本地打开。删除操作可设置撤销倒计时。
 3. **复用命令** · 单击历史命令将它插入终端，点击发送按钮才会立即执行。可以置顶常用命令，也可以从终端右侧的标记跳回命令输出。
 4. **切换任务** · `Ctrl+Tab` 切换会话，`Ctrl+B` 收起侧栏。Vim、tmux 等程序使用备用屏幕时，按 `Ctrl+Shift+B` 操作侧栏，保留远端的 `Ctrl+B`。
+5. **授权外部 Agent** · 点击连接库搜索框左侧的 MCP 图标，启用服务器并查看「配置指南」。可以让 Agent 用连接名或主机地址的一部分申请授权，也可以右键主机卡片选择「Agent 控制」。配对后可在独立 Bash 终端中观看命令和输出，随时暂停、接管或停止。参阅 [MCP 配置与授权](docs/usage.md#agent-终端)。
 
 <details>
 <summary>查看命令侧栏</summary>
@@ -45,7 +46,7 @@ Rusth 使用 GPUI 的 GPU 加速渲染。查看持续刷新的日志时，终端
 
 ```powershell
 cargo run --locked
-# 构建优化版本，输出 target/release/rusth.exe
+# 构建优化版本，输出 target/release/rusth.exe 和 rusth-mcp.exe
 cargo build --release --locked
 ```
 

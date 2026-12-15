@@ -104,6 +104,7 @@ pub struct Terminal {
     scanner: vte::Parser,
     shell: Shell,
     pub writer: Option<UnboundedSender<Input>>,
+    pub read_only: bool,
     pub markers: Vec<Marker>,
     pub hover: Option<usize>,
     pub jump: Option<(usize, Instant)>,
@@ -140,6 +141,7 @@ impl Terminal {
             scanner: vte::Parser::new(),
             shell: Shell::default(),
             writer: None,
+            read_only: false,
             markers: vec![],
             hover: None,
             jump: None,
@@ -170,7 +172,24 @@ impl Terminal {
         }
     }
     pub fn raw(&self, s: impl Into<Vec<u8>>) {
-        self.send(Input::Bytes(s.into()))
+        if !self.read_only {
+            self.send(Input::Bytes(s.into()))
+        }
+    }
+    pub fn agent_input(&mut self, text: &str) -> bool {
+        if !self.read_only || !self.online {
+            return false;
+        }
+        let Some(writer) = &self.writer else {
+            return false;
+        };
+        if writer.send(Input::Bytes(text.as_bytes().to_vec())).is_err() {
+            return false;
+        }
+        if text.ends_with('\r') && !self.alt() {
+            self.submitted = Some(self.logical().1);
+        }
+        true
     }
     pub fn resized(&self) {
         let (x, y) = self.size();
@@ -354,7 +373,7 @@ impl Terminal {
         })
     }
     pub fn input(&mut self, text: &str) {
-        if !self.online {
+        if !self.online || self.read_only {
             return;
         }
         if !self.alt() {
@@ -376,6 +395,9 @@ impl Terminal {
         self.raw(text.as_bytes().to_vec());
     }
     pub fn paste(&mut self, s: &str) -> bool {
+        if self.read_only {
+            return true;
+        }
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
         if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
             self.input(&format!(

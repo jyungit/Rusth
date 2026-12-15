@@ -113,7 +113,11 @@ impl Rusth {
             .flex_shrink_0()
             .when(active, |b| b.bg(rgb(p.soft)))
             .hover(move |s| s.bg(rgb(if id == "关闭窗口" { p.bad } else { p.hover })))
-            .child(ico(svg, 15., if active { p.accent } else { p.dim }))
+            .child(ico(
+                svg,
+                if svg == "mcp" { 17. } else { 15. },
+                if active { p.accent } else { p.dim },
+            ))
             .tooltip(move |_, c| c.new(|_| Hint(id.into(), p)).into())
     }
     pub(super) fn menu_button(
@@ -125,14 +129,18 @@ impl Rusth {
     ) -> Div {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let target = bounds.clone();
+        let mcp = matches!(kind, Popup::Mcp);
         let active = match &self.popup {
+            _ if mcp => self.prefs.mcp_enabled,
             Some((open, MenuAnchor::Button(_))) => match (open, &kind) {
                 (Popup::Command(a), Popup::Command(b)) => a == b,
                 _ => std::mem::discriminant(open) == std::mem::discriminant(&kind),
             },
             _ => false,
         };
-        let side = if matches!(kind, Popup::Command(_)) {
+        let side = if mcp {
+            36.
+        } else if matches!(kind, Popup::Command(_)) {
             26.
         } else {
             28.
@@ -144,7 +152,12 @@ impl Rusth {
                 self.ib(cx, id, icon, active, move |a, _, _| {
                     a.popup = Some((kind.clone(), MenuAnchor::Button(target.get())));
                 })
-                .size(px(side)),
+                .size(px(side))
+                .when(mcp, |b| {
+                    b.bg(rgb(self.p.surface))
+                        .border_1()
+                        .border_color(rgb(self.p.line))
+                }),
             )
     }
     pub(super) fn field_box(&self, f: &Field, w: &Window, cx: &App) -> Div {
@@ -199,6 +212,7 @@ impl Rusth {
         let mut body = col().gap(px(14.)).text_color(rgb(p.dim));
         let mut ok = "确认";
         let mut danger = false;
+        let mut awaiting_target = false;
         let mut wide = false;
         let title = match m {
             Modal::Form(id) => {
@@ -341,6 +355,22 @@ impl Rusth {
                     "新建连接"
                 }
             }
+            Modal::Access(access) => {
+                ok = "允许操作";
+                awaiting_target = access.host().is_none();
+                body = self.access_body(access, cx);
+                "Agent 请求操作远程主机"
+            }
+            Modal::EnableMcp(..) => {
+                ok = "启用并继续";
+                body = body.child("启用后，本机 AI 客户端可以向 Rusth 申请操作远程主机。每次都需要你确认授权。可在连接库的 MCP 菜单中关闭。");
+                "启用 MCP 服务器？"
+            }
+            Modal::AgentGuide { bridge, copied } => {
+                ok = "知道了";
+                body = self.agent_guide(bridge.as_deref(), *copied, cx);
+                "Rusth MCP 配置指南"
+            }
             Modal::Password(c, _) => {
                 ok = "连接";
                 body = body
@@ -469,11 +499,19 @@ impl Rusth {
                 "常用命令"
             }
         };
-        let mut footer =
-            row()
-                .justify_end()
-                .gap(px(9.))
-                .child(self.btn(cx, "取消", false, Self::cancel_modal));
+        let mut footer = row().justify_end().gap(px(9.));
+        if !matches!(m, Modal::AgentGuide { .. }) {
+            footer = footer.child(self.btn(
+                cx,
+                if matches!(m, Modal::Access(_)) {
+                    "拒绝"
+                } else {
+                    "取消"
+                },
+                false,
+                Self::cancel_modal,
+            ));
+        }
         if wide {
             footer = footer.child(self.btn(cx, "保存并连接", false, |a, w, c| {
                 a.confirm(true, w, c)
@@ -486,6 +524,7 @@ impl Rusth {
                 true,
                 |a, w, c| a.confirm(false, w, c),
             )
+            .when(awaiting_target, |b| b.opacity(0.45).cursor_default())
             .when(danger, |b| {
                 b.bg(rgb(p.bad))
                     .border_color(rgb(p.bad))
@@ -523,7 +562,7 @@ impl Rusth {
                     .child(footer),
             )
     }
-    fn check(&self, yes: bool) -> Div {
+    pub(super) fn check(&self, yes: bool) -> Div {
         let p = self.p;
         row()
             .size(px(16.))
@@ -561,6 +600,7 @@ impl Rusth {
         };
         let width = match kind {
             Popup::Settings | Popup::Add => 304.,
+            Popup::Mcp => 344.,
             Popup::Command(_) => 164.,
             _ => 218.,
         };
@@ -596,6 +636,53 @@ impl Rusth {
             }};
         }
         match kind.clone() {
+            Popup::Mcp => {
+                menu = menu
+                    .p(px(14.))
+                    .gap(px(12.))
+                    .child(
+                        row().gap(px(8.)).child(ico("mcp", 17., p.text)).child(
+                            label("MCP 服务器", 14., p.text).font_weight(FontWeight::SEMIBOLD),
+                        ),
+                    )
+                    .child(label(
+                        "经你授权，AI 客户端可以通过 Rusth 在远程主机上执行命令并读取输出。",
+                        13.,
+                        p.dim,
+                    ))
+                    .child(
+                        row()
+                            .items_start()
+                            .gap(px(7.))
+                            .child(ico("shield-check", 15., p.accent).mt(px(2.)))
+                            .child(
+                                label(
+                                    "Rusth 负责 SSH 认证，连接时不会向 AI 提供你的密码、私钥或私钥口令。",
+                                    13.,
+                                    p.text,
+                                )
+                                .min_w_0()
+                                .flex_1(),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(
+                                action(cx, "启用 MCP 服务器", |a, _, c| {
+                                    a.toggle_mcp(c);
+                                })
+                                .gap(px(7.))
+                                .child(self.check(self.prefs.mcp_enabled))
+                                .child(label(
+                                    "启用 MCP 服务器",
+                                    13.,
+                                    p.text,
+                                )),
+                            )
+                            .child(self.btn(cx, "配置指南", false, Self::show_agent_guide)),
+                    );
+            }
             Popup::Settings => {
                 menu = menu.child(label("外观", 12., p.quiet).px(px(8.)).py(px(5.)));
                 for (i, title, options, selected) in [
@@ -701,6 +788,12 @@ impl Rusth {
                     w,
                     c
                 ));
+                let host = h.clone();
+                item!("Agent 控制", "zap", move |a, w, c| a.open_host_agent(
+                    host.clone(),
+                    w,
+                    c
+                ));
                 let key = h.id.clone();
                 item!("编辑…", "pencil", move |a, w, c| a.show(
                     Modal::Form(Some(key.clone())),
@@ -722,6 +815,10 @@ impl Rusth {
             Popup::Tab(n) => {
                 if let Some(t) = self.get(n) {
                     let h = t.c.clone();
+                    if t.term.online && t.agent.is_none() {
+                        item!("打开 Agent 终端", "terminal", move |a, w, c| a
+                            .open_agent(n, w, c));
+                    }
                     item!("再开一个终端", "plus", move |a, w, c| a.start(
                         h.clone(),
                         None,
@@ -737,13 +834,18 @@ impl Rusth {
             Popup::Terminal => {
                 item!("复制选区    Ctrl+Shift+C", "copy", |a, _, c| a
                     .copy_selection(c));
-                item!("粘贴    Ctrl+Shift+V", "clipboard", |a, w, c| a
-                    .clip(w, c));
+                let locked = self.current().is_some_and(|t| t.term.read_only);
+                if !locked {
+                    item!("粘贴    Ctrl+Shift+V", "clipboard", |a, w, c| a
+                        .clip(w, c));
+                }
                 item!("全选", "files", |a, _, _| if let Some(t) = a.terminal() {
                     t.select_all()
                 });
-                item!("中断    Ctrl+C", "plug", |a, _, _| a.send("\x03"));
-                item!("清屏", "trash-2", |a, _, _| a.clear())
+                if !locked {
+                    item!("中断    Ctrl+C", "plug", |a, _, _| a.send("\x03"));
+                    item!("清屏", "trash-2", |a, _, _| a.clear())
+                }
             }
             Popup::Command(command) => {
                 // Another session can move a history entry while its menu is open.

@@ -37,6 +37,7 @@ impl Rusth {
         let Some(index) = self.sessions.iter().position(|s| s.id == id) else {
             return;
         };
+        self.stop_children(id);
         self.sessions.remove(index);
         if self.active == id {
             let next = self.sessions.get(index).or_else(|| self.sessions.last());
@@ -57,13 +58,13 @@ impl Rusth {
         &mut self,
         c: ConnectionInfo,
         secret: Option<String>,
-        replace: Option<Id>,
+        target: Option<LoginTarget>,
         approved: Option<String>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if c.auth_method == AuthMethod::Password && !c.has_saved_secret && secret.is_none() {
-            self.show(Modal::Password(c, replace), w, cx);
+            self.show(Modal::Password(c, target), w, cx);
             return;
         }
         self.serial += 1;
@@ -72,8 +73,13 @@ impl Rusth {
         let banner = format!("\x1b[90mRusth SSH · {}\x1b[0m\r\n\r\n", tab.host());
         tab.term.write(banner.as_bytes(), &self.prefs, self.p);
         let cancel = tab.cancel.clone();
-        if let Some(index) = self.sessions.iter().position(|s| Some(s.id) == replace) {
+        if let Some(LoginTarget::Replace(old_id)) = target {
+            let Some(index) = self.sessions.iter().position(|s| s.id == old_id) else {
+                return;
+            };
             let old = &mut self.sessions[index];
+            // Fingerprint approval and explicit retries replace the login tab.
+            tab.open_agent_on_connect = old.open_agent_on_connect;
             if old.failed.is_some() {
                 tab.reconnecting = true;
                 std::mem::swap(&mut tab.term, &mut old.term);
@@ -81,9 +87,18 @@ impl Rusth {
             }
             self.sessions[index] = tab
         } else {
+            if let Some(LoginTarget::Agent(launch)) = target {
+                tab.open_agent_on_connect = Some(launch);
+            }
             self.sessions.push(tab)
         }
-        self.select(id, w, cx);
+        if self
+            .get(id)
+            .is_some_and(|t| t.open_agent_on_connect.is_none_or(|l| l.switch))
+            || matches!(target, Some(LoginTarget::Replace(old)) if old == self.active)
+        {
+            self.select(id, w, cx);
+        }
         self.state.run(
             self.state
                 .clone()
@@ -263,13 +278,30 @@ impl Rusth {
                 });
                 return;
             }
-            Modal::Password(c, replace) => {
+            Modal::Access(request) => {
+                self.approve_access(*request, w, cx);
+                return;
+            }
+            Modal::EnableMcp(host, parent) => {
+                self.dismiss(w, cx);
+                if self.enable_mcp() {
+                    self.store();
+                    if let Some(parent) = parent {
+                        self.open_agent(parent, w, cx)
+                    } else {
+                        self.open_host_agent(host, w, cx)
+                    }
+                }
+                return;
+            }
+            Modal::AgentGuide { .. } => (),
+            Modal::Password(c, target) => {
                 if first.is_empty() && c.auth_method == AuthMethod::Password {
                     self.error("请输入密码");
                     return;
                 }
                 self.dismiss(w, cx);
-                self.start(c, Some(first), replace, None, w, cx);
+                self.start(c, Some(first), target, None, w, cx);
                 return;
             }
             Modal::Host(id, h, changed) => {
@@ -280,7 +312,14 @@ impl Rusth {
                 let Some(s) = self.get(id) else { return };
                 let (c, secret) = (s.c.clone(), s.secret.clone());
                 self.dismiss(w, cx);
-                self.start(c, secret, Some(id), Some(h.fingerprint), w, cx);
+                self.start(
+                    c,
+                    secret,
+                    Some(LoginTarget::Replace(id)),
+                    Some(h.fingerprint),
+                    w,
+                    cx,
+                );
                 return;
             }
             Modal::Quit => {
@@ -682,12 +721,27 @@ impl Rusth {
     }
     pub(super) fn receive(&mut self, m: Msg, w: &mut Window, cx: &mut Context<Self>) {
         match m {
+            Msg::Agent(server, client, event) => self.agent_event(server, client, event, w, cx),
             Msg::Ssh(id, event) => {
                 let Some(t) = self.sessions.iter_mut().find(|t| t.id == id) else {
                     return;
                 };
                 match event {
                     SessionEvent::Output { data } => {
+                        if let Some(agent) = &mut t.agent {
+                            if agent.control == crate::agent::Control::Stopped {
+                                return;
+                            }
+                            let was_running = agent.output.running;
+                            agent.feed(&data);
+                            // Dedicated PTYs never alter the clipboard, SFTP or saved history.
+                            t.term.write(&data, &self.prefs, self.p);
+                            t.term.completed = None;
+                            if was_running && !agent.output.running && self.active != id {
+                                cx.notify();
+                            }
+                            return;
+                        }
                         let (path, clip) = t.term.write(&data, &self.prefs, self.p);
                         let completed = t.term.completed.take();
                         if let Some(text) = clip {
@@ -763,13 +817,22 @@ impl Rusth {
             Msg::Trust(id, h, changed) => {
                 if let Some(t) = self.tab(id) {
                     t.trust = Some((h.clone(), changed));
-                    if self.active == id && self.modal.is_none() {
+                    if (t.open_agent_on_connect.is_some() || self.active == id)
+                        && self.modal.is_none()
+                    {
                         self.show(Modal::Host(id, h, changed), w, cx)
                     }
                 }
             }
             Msg::Failed(id, err) => {
+                self.stop_children(id);
                 if let Some(t) = self.tab(id) {
+                    if let Some(agent) = &mut t.agent {
+                        if agent.control == crate::agent::Control::Stopped {
+                            return;
+                        }
+                        agent.end(&mut t.term, true);
+                    }
                     t.term.writer = None;
                     t.term.online = false;
                     t.seq += 1;
@@ -778,13 +841,18 @@ impl Rusth {
                     t.refresh_after_list = false;
                     t.pending_cwd = None;
                     t.secret = None;
+                    t.open_agent_on_connect = None;
                     t.failed = Some(err);
                     t.pending = None;
                 }
             }
             Msg::Connected(id, input) => {
                 if let Some(t) = self.tab(id) {
-                    if t.failed.is_some() {
+                    if t.failed.is_some()
+                        || t.agent
+                            .as_ref()
+                            .is_some_and(|a| a.control == crate::agent::Control::Stopped)
+                    {
                         return;
                     }
                     t.secret = None;
@@ -793,6 +861,10 @@ impl Rusth {
                     t.term.online = true;
                     t.term.resized();
                     t.since = Instant::now();
+                    if t.agent.is_some() {
+                        return;
+                    }
+                    let open_agent = std::mem::take(&mut t.open_agent_on_connect);
                     let host = t.host();
                     let path = if !t.cwd.is_empty() && self.prefs.follow {
                         self.get(id).unwrap().cwd.clone()
@@ -800,7 +872,10 @@ impl Rusth {
                         ".".into()
                     };
                     self.browse(id, path);
-                    self.note(format!("已连接 {host}"))
+                    self.note(format!("已连接 {host}"));
+                    if let Some(launch) = open_agent {
+                        self.launch_agent(id, launch, w, cx);
+                    }
                 }
             }
             Msg::ShellPath(id, change, resolved) => {
@@ -970,6 +1045,7 @@ impl Rusth {
                 }
             }
             Msg::Tick => {
+                self.expire_access(w, cx);
                 if self
                     .toast
                     .as_ref()
@@ -979,6 +1055,22 @@ impl Rusth {
                 }
                 let mut due = vec![];
                 for t in &mut self.sessions {
+                    if let Some(a) = &mut t.agent {
+                        if a.locked()
+                            && !a.output.ready
+                            && a.started.elapsed() >= Duration::from_secs(15)
+                        {
+                            let dedicated = a.parent != t.id;
+                            a.end(&mut t.term, dedicated);
+                            let msg = "未收到 Bash 就绪标记，请检查远端 Bash 和 PTY 支持";
+                            if dedicated {
+                                t.failed = Some(msg.into());
+                            } else {
+                                self.toast = Some((msg.into(), Instant::now(), true));
+                            }
+                            cx.notify();
+                        }
+                    }
                     if t.term
                         .jump
                         .is_some_and(|(_, time)| time.elapsed().as_millis() > 1400)
@@ -996,7 +1088,11 @@ impl Rusth {
                     self.job(id, j);
                 }
                 self.refresh = (self.refresh + 1) % 4;
-                if self.refresh == 0 && self.current().is_some_and(|s| s.term.online) {
+                if self.refresh == 0
+                    && self
+                        .current()
+                        .is_some_and(|s| s.term.online && s.agent.is_none())
+                {
                     let id = self.active;
                     let st = self.state.clone();
                     let tx = self.tx.clone();

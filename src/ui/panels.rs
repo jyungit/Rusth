@@ -39,7 +39,7 @@ impl Rusth {
         let width = f32::from(w.viewport_size().width);
         let sw = self.prefs.sidebar_width().min(width * 0.56);
         let narrow = width - sw < 412.;
-        let side = self.prefs.sidebar;
+        let side = self.prefs.sidebar && t.agent.is_none();
         let view = cx.entity();
         let mut surface = div()
             .absolute()
@@ -117,7 +117,7 @@ impl Rusth {
             .bg(rgb(p.term))
             .overflow_hidden()
             .child(surface);
-        if !t.term.online {
+        if !t.term.online && t.agent.is_none() {
             let mut panel = col()
                 .gap(px(11.))
                 .absolute()
@@ -141,10 +141,21 @@ impl Rusth {
                         row()
                             .gap(px(8.))
                             .child(self.btn(cx, "重试", true, move |a, w, cx| {
-                                a.start(c.clone(), None, Some(id), None, w, cx)
+                                a.start(
+                                    c.clone(),
+                                    None,
+                                    Some(LoginTarget::Replace(id)),
+                                    None,
+                                    w,
+                                    cx,
+                                )
                             }))
                             .child(self.btn(cx, "修改凭据", false, move |a, w, cx| {
-                                a.show(Modal::Password(h.clone(), Some(id)), w, cx)
+                                a.show(
+                                    Modal::Password(h.clone(), Some(LoginTarget::Replace(id))),
+                                    w,
+                                    cx,
+                                )
                             })),
                     )
             } else {

@@ -27,7 +27,7 @@ if ($env:RUSTUP_HOME) { $flags += "--remap-path-prefix=$env:RUSTUP_HOME=/build/r
 $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
 cargo fetch --locked --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE) { throw 'Failed to fetch locked dependencies' }
-cargo build --release --frozen --bin rusth
+cargo build --release --frozen --bins
 if ($LASTEXITCODE) { throw 'Release build failed' }
 $exe = Get-Item -LiteralPath 'target/release/rusth.exe'
 if ($exe.VersionInfo.ProductVersion -ne $version) { throw 'Executable version mismatch' }
@@ -38,7 +38,7 @@ $outDir = (New-Item -ItemType Directory -Path "dist/v$version" -Force).FullName
 $base = "Rusth-$version-windows-x64"
 $zip = Join-Path $outDir "$base.zip"
 $setup = Join-Path $outDir "$base-Setup.exe"
-$files = @('target/release/rusth.exe', 'docs/usage.md', 'LICENSE', 'target/THIRD-PARTY-NOTICES.txt')
+$files = @('target/release/rusth.exe', 'target/release/rusth-mcp.exe', 'docs/usage.md', 'LICENSE', 'target/THIRD-PARTY-NOTICES.txt')
 $installList = Join-Path $PWD 'target/install-files.nsh'
 $uninstallList = Join-Path $PWD 'target/uninstall-files.nsh'
 $files | ForEach-Object { '  File "..\' + $_.Replace('/', '\') + '"' } | Set-Content -LiteralPath $installList -Encoding utf8BOM

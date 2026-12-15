@@ -43,6 +43,148 @@ fn click_modified(
     );
 }
 
+fn check_fuzzy_access(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    use crate::{agent::Event, agent_ipc::Request};
+    let client = uuid::Uuid::new_v4();
+    view.update(c, |a, c| {
+        let mut other = a.connections[0].clone();
+        other.id = uuid::Uuid::new_v4().to_string();
+        other.host = "192.0.2.140".into();
+        other.port = 22;
+        other.name = "Ubuntu 备用".into();
+        a.connections[0].name.push_str(" 140");
+        a.connections.push(other);
+        let request = Request::Access {
+            source: "Codex".into(),
+            connection: "140".into(),
+            purpose: "测试连接并查看主机名".into(),
+        };
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        a.agent_event(
+            a.mcp.as_ref().unwrap().id,
+            client,
+            Event::Request(request, tx),
+            w,
+            c,
+        );
+        let reply = rx.try_recv().unwrap();
+        assert_eq!(reply["state"], "pending_approval");
+        assert_eq!(reply.as_object().unwrap().len(), 2);
+        assert!(reply["pairing_id"].is_string());
+        a.confirm(false, w, c);
+        assert!(matches!(&a.modal, Some(Modal::Access(access)) if access.host().is_none()));
+        assert_eq!(a.sessions.len(), 1);
+    });
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("agent-matches.png"))
+        .unwrap();
+    let center = w.viewport_size().map(f32::from) * 0.5;
+    click(
+        w,
+        c,
+        center.width,
+        center.height + 104.,
+        MouseButton::Left,
+        1,
+    );
+    assert!(matches!(&view.read(c).modal, Some(Modal::Access(access))
+        if access.host().unwrap().host == "192.0.2.140" && access.reusable.is_none()));
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("agent-selected.png"))
+        .unwrap();
+    click(
+        w,
+        c,
+        center.width + 180.,
+        center.height - 28.,
+        MouseButton::Left,
+        1,
+    );
+    assert!(matches!(&view.read(c).modal, Some(Modal::Access(access)) if access.host().is_none()));
+    click(
+        w,
+        c,
+        center.width,
+        center.height + 52.,
+        MouseButton::Left,
+        1,
+    );
+    view.update(c, |a, c| {
+        assert!(matches!(&a.modal, Some(Modal::Access(access))
+            if access.host().unwrap().id == a.connections[0].id && access.reusable == Some(a.sessions[0].id)));
+        // The same request must not authorize a changed connection.
+        let other = a.connections.pop().unwrap();
+        let saved = a.connections[0].clone();
+        a.connections[0].host = other.host;
+        a.confirm(false, w, c);
+        assert!(a.modal.is_none());
+        assert_eq!(a.sessions.len(), 1);
+        a.connections[0] = saved;
+        a.toast = None;
+        a.connections[0].name = a.sessions[0].c.name.clone();
+    });
+}
+
+fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    let width = f32::from(w.viewport_size().width);
+    let right = width / 2. + (width - 60.).min(1180.) / 2.;
+    click(w, c, right - 348., 90., MouseButton::Left, 1);
+    assert!(matches!(view.read(c).popup, Some((Popup::Mcp, _))));
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("mcp-menu.png"))
+        .unwrap();
+    click(w, c, right - 641., 273., MouseButton::Left, 1);
+    assert!(view.read(c).prefs.mcp_enabled);
+    assert!(Prefs::load(root).unwrap().mcp_enabled);
+    click(w, c, right - 388., 273., MouseButton::Left, 1);
+    assert!(matches!(
+        view.read(c).modal,
+        Some(Modal::AgentGuide {
+            bridge: Some(_),
+            ..
+        })
+    ));
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    check_fuzzy_access(view, w, c, root);
+    click(w, c, 226., 189., MouseButton::Right, 1);
+    assert!(matches!(view.read(c).popup, Some((Popup::Card(_), _))));
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("host-menu.png"))
+        .unwrap();
+    click(w, c, 279., 249., MouseButton::Left, 1);
+    view.update(c, |a, c| {
+        let parent = a.sessions[0].id;
+        assert_eq!(a.sessions.len(), 2);
+        assert_eq!(a.current().unwrap().agent.as_ref().unwrap().parent, parent);
+        let agent = a.active;
+        let mut host = a.connections[0].clone();
+        a.open_host_agent(host.clone(), w, c);
+        assert_eq!(a.active, agent);
+        assert_eq!(a.sessions.len(), 2);
+        a.close(agent, w, c);
+        a.select(0, w, c);
+
+        // Editing the same saved connection must not reuse a different account.
+        host.username.push_str("-other");
+        a.open_host_agent(host, w, c);
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Password(_, Some(LoginTarget::Agent(_))))
+        ));
+        a.cancel_modal(w, c);
+        assert_eq!(a.sessions.len(), 1);
+        assert!(a.sessions[0].open_agent_on_connect.is_none());
+    });
+}
+
 fn check_context_menus(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
     click(w, c, 910., 510., MouseButton::Left, 1);
     for (x, y, index) in [(755., 219., 2), (890., 163., 0)] {
@@ -175,7 +317,10 @@ impl Rusth {
                     }
                     eprintln!("step {step}");
                     let width = f32::from(w.viewport_size().width);
-                    if step == 14 { w.dispatch_keystroke(Keystroke::parse("ctrl-f").unwrap(), c); }
+                    if step == 14 {
+                        check_host_agent(&weak.upgrade().unwrap(), w, c, &path);
+                        w.dispatch_keystroke(Keystroke::parse("ctrl-f").unwrap(), c);
+                    }
                     if step == 15 { click(w, c, width / 2. + ((width - 60.).min(1180.) / 2.) - 18., 90., MouseButton::Left, 1); }
                     if step == 41 { check_path_dropdown(&weak.upgrade().unwrap(), w, c, &path); }
                     if step == 57 {

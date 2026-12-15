@@ -111,6 +111,8 @@ struct PendingCwd {
     listing_seq: u64,
 }
 struct Session {
+    agent: Option<crate::agent::Agent>,
+    open_agent_on_connect: Option<Launch>,
     id: Id,
     c: ConnectionInfo,
     secret: Option<String>,
@@ -194,6 +196,8 @@ impl Session {
     }
     fn new(id: Id, c: ConnectionInfo, secret: Option<String>) -> Self {
         Self {
+            agent: None,
+            open_agent_on_connect: None,
             id,
             c,
             secret,
@@ -236,10 +240,21 @@ impl Drop for Session {
         }
     }
 }
+#[derive(Clone, Copy)]
+enum LoginTarget {
+    Agent(Launch),
+    Replace(Id),
+}
 #[derive(Clone)]
 enum Modal {
+    Access(Box<mcp::Access>),
+    EnableMcp(ConnectionInfo, Option<Id>),
     Form(Option<String>),
-    Password(ConnectionInfo, Option<Id>),
+    Password(ConnectionInfo, Option<LoginTarget>),
+    AgentGuide {
+        bridge: Option<String>,
+        copied: Option<&'static str>,
+    },
     Host(Id, HostKeyInfo, bool),
     Remove(ConnectionInfo),
     Close(Id),
@@ -252,6 +267,7 @@ enum Modal {
 }
 #[derive(Clone)]
 enum Popup {
+    Mcp,
     Settings,
     Add,
     Files,
@@ -269,6 +285,7 @@ enum MenuAnchor {
 }
 type Field = Entity<TextInput>;
 pub struct Rusth {
+    mcp: Option<crate::agent::Server>,
     state: Arc<AppState>,
     tx: Sender<Msg>,
     prefs: Prefs,
@@ -352,10 +369,14 @@ impl Rusth {
                             redraw |= match &m {
                                 Msg::Tick => {
                                     this.toast.as_ref().is_some_and(|(_, _, error)| !error)
-                                        || this
-                                            .sessions
-                                            .iter()
-                                            .any(|t| t.pending.is_some() || t.term.jump.is_some())
+                                        || this.sessions.iter().any(|t| {
+                                            t.pending.is_some()
+                                                || t.term.jump.is_some()
+                                                || (t.id == this.active
+                                                    && t.agent.as_ref().is_some_and(|a| {
+                                                        a.locked() && a.output.running
+                                                    }))
+                                        })
                                 }
                                 Msg::Progress(id, _, _) => this.active == *id,
                                 Msg::Edits(id, edits) => {
@@ -399,7 +420,8 @@ impl Rusth {
             })
             .unwrap_or(true)
         });
-        Self {
+        let mut app = Self {
+            mcp: None,
             state,
             tx,
             prefs,
@@ -432,7 +454,11 @@ impl Rusth {
             side_drag: false,
             file_drag: None,
             refresh: 0,
+        };
+        if app.prefs.mcp_enabled {
+            app.enable_mcp();
         }
+        app
     }
     fn current(&self) -> Option<&Session> {
         self.get(self.active)
@@ -469,9 +495,12 @@ impl Rusth {
 }
 
 mod actions;
+mod agent_control;
 mod controls;
 mod files;
+mod mcp;
 mod motion;
+use mcp::Launch;
 mod panels;
 mod tasks;
 mod views;

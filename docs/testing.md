@@ -22,7 +22,7 @@ cargo test --locked --package rusth --bin rusth -- --ignored --skip live_desktop
 pwsh -NoProfile -File tools/smoke.ps1
 ```
 
-脚本在 `target/smoke-*` 下生成独立配置、测试文件和 GPUI 实际渲染的截图。模拟服务仅监听 `127.0.0.1`，会接受测试密码和任意公钥，仅供本机测试。检查覆盖连接、菜单、行内重命名、删除撤销、主题、多标签切换、单击与双击返回上级、跟随目录、加载失败重试，以及窄侧栏中 Ctrl/Shift 多选和任务面板。
+脚本在 `target/smoke-*` 下生成独立配置、测试文件和 GPUI 实际渲染的截图。模拟服务仅监听 `127.0.0.1`，会接受测试密码和任意公钥，仅供本机测试。检查覆盖连接、MCP 多个候选连接的选择与授权、菜单、行内重命名、删除撤销、主题、多标签切换、单击与双击返回上级、跟随目录、加载失败重试，以及窄侧栏中 Ctrl/Shift 多选和任务面板。
 
 ## WSL 2 与 OpenSSH
 
@@ -31,6 +31,8 @@ pwsh -NoProfile -File tools/smoke.ps1
 ```powershell
 # 仅检查临时服务和回环连接
 python -X utf8 tools/wsl-test.py --probe
+# 验证 MCP 按名称或 IP 片段申请、拒绝、授权隔离、手动配对、独立与复用终端、暂停接管及关闭服务器
+python -X utf8 tools/wsl-test.py --agent
 # 测试 GPUI 客户端、真实 SSH 与 SFTP，并采样传输动画
 python -X utf8 tools/wsl-test.py --distro Ubuntu --motion
 # 恢复不带 smoke 功能的常规调试程序
