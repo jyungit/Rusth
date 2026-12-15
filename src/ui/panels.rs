@@ -33,6 +33,73 @@ fn busy_icon(p: Palette, cx: &App) -> Svg {
 }
 
 impl Rusth {
+    pub(super) fn connection_panel(&self, t: &Session, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let id = t.id;
+        let mut panel = col()
+            .occlude()
+            .w(px(408.))
+            .gap(px(11.))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(px(12.))
+            .p(px(18.))
+            .shadow_lg();
+        if let Some(err) = &t.failed {
+            let c = t.c.clone();
+            let h = c.clone();
+            panel = panel
+                .child(label("连接已断开", 15., p.bad).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    label(err.clone(), 13., p.dim)
+                        .id("connection-error")
+                        .max_h(px(144.))
+                        .overflow_y_scroll(),
+                )
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(self.btn(cx, "重试", true, move |a, w, cx| {
+                            a.start(c.clone(), None, Some(LoginTarget::Replace(id)), None, w, cx)
+                        }))
+                        .child(self.btn(cx, "修改凭据", false, move |a, w, cx| {
+                            a.show(
+                                Modal::Password(h.clone(), Some(LoginTarget::Replace(id))),
+                                w,
+                                cx,
+                            )
+                        })),
+                )
+        } else {
+            for (i, name) in ["建立传输", "核对主机密钥", "身份验证", "打开会话"]
+                .into_iter()
+                .enumerate()
+            {
+                panel = panel.child(
+                    row()
+                        .gap(px(9.))
+                        .child(ico(
+                            if t.stage > i { "circle-check" } else { "clock" },
+                            15.,
+                            if t.stage > i { p.accent } else { p.dim },
+                        ))
+                        .child(label(
+                            name,
+                            13.,
+                            if i <= t.stage { p.text } else { p.quiet },
+                        )),
+                )
+            }
+            if let Some((h, changed)) = t.trust.clone() {
+                panel = panel.child(self.btn(cx, "核对主机指纹", true, move |a, w, c| {
+                    a.show(Modal::Host(id, h.clone(), changed), w, c)
+                }))
+            }
+            panel = panel.child(self.btn(cx, "取消连接", false, move |a, w, c| a.close(id, w, c)))
+        }
+        window_row().top_0().bottom_0().child(panel)
+    }
     pub(super) fn workspace(&self, t: &Session, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         let id = t.id;
@@ -117,77 +184,6 @@ impl Rusth {
             .bg(rgb(p.term))
             .overflow_hidden()
             .child(surface);
-        if !t.term.online && t.agent.is_none() {
-            let mut panel = col()
-                .gap(px(11.))
-                .absolute()
-                .top(px(62.))
-                .left(px(22.))
-                .right(px(40.))
-                .max_w(px(500.))
-                .bg(rgb(p.surface))
-                .border_1()
-                .border_color(rgb(p.line))
-                .rounded(px(10.))
-                .p(px(16.))
-                .shadow_md();
-            let c = t.c.clone();
-            let h = c.clone();
-            if let Some(err) = &t.failed {
-                panel = panel
-                    .child(label("连接已断开", 15., p.bad).font_weight(FontWeight::SEMIBOLD))
-                    .child(label(err.clone(), 13., p.dim))
-                    .child(
-                        row()
-                            .gap(px(8.))
-                            .child(self.btn(cx, "重试", true, move |a, w, cx| {
-                                a.start(
-                                    c.clone(),
-                                    None,
-                                    Some(LoginTarget::Replace(id)),
-                                    None,
-                                    w,
-                                    cx,
-                                )
-                            }))
-                            .child(self.btn(cx, "修改凭据", false, move |a, w, cx| {
-                                a.show(
-                                    Modal::Password(h.clone(), Some(LoginTarget::Replace(id))),
-                                    w,
-                                    cx,
-                                )
-                            })),
-                    )
-            } else {
-                for (i, name) in ["建立传输", "核对主机密钥", "身份验证", "打开会话"]
-                    .into_iter()
-                    .enumerate()
-                {
-                    panel = panel.child(
-                        row()
-                            .gap(px(9.))
-                            .child(ico(
-                                if t.stage > i { "circle-check" } else { "clock" },
-                                15.,
-                                if t.stage > i { p.accent } else { p.dim },
-                            ))
-                            .child(label(
-                                name,
-                                13.,
-                                if i <= t.stage { p.text } else { p.quiet },
-                            )),
-                    )
-                }
-                if let Some((h, changed)) = t.trust.clone() {
-                    panel = panel.child(self.btn(cx, "核对主机指纹", true, move |a, w, c| {
-                        a.show(Modal::Host(id, h.clone(), changed), w, c)
-                    }))
-                }
-                panel =
-                    panel.child(self.btn(cx, "取消连接", false, move |a, w, c| a.close(id, w, c)))
-            }
-            host = host.child(panel)
-        }
         if t.term.scrollable() {
             let (top, h) = t.term.scroll_info();
             host = host.child(

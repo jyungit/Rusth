@@ -833,7 +833,15 @@ impl Render for Rusth {
                     .child(main),
             )
             .child(self.status());
-        if let Some((msg, since, err)) = &self.toast {
+        let inline = matches!(&self.modal, Some(Modal::Name(tab, Some(path))) if self.prefs.sidebar && !self.prefs.commands && self.active == *tab && self.current().is_some_and(|t| t.files.iter().any(|e| &e.path == path)));
+        let modal_open = self.modal.is_some() && !inline;
+        let connection = self
+            .current()
+            .filter(|t| !t.term.online && t.agent.is_none());
+        if let Some(t) = connection.filter(|_| !modal_open) {
+            root = root.child(self.connection_panel(t, cx));
+        }
+        if let Some((msg, since, err)) = self.toast.as_ref().filter(|_| !modal_open) {
             let age = since.elapsed().as_secs_f32();
             let reduced = cx.reduce_motion();
             let fade = if *err || reduced {
@@ -844,51 +852,44 @@ impl Render for Rusth {
             if !*err && !reduced && (2.95..3.2).contains(&age) && w.is_visible() {
                 w.request_animation_frame();
             }
-            let offset = if self.prefs.sidebar && self.current().is_some() {
-                18. + self
-                    .prefs
-                    .sidebar_width()
-                    .min(f32::from(w.viewport_size().width) * 0.56)
+            // Keep the connection actions accessible even with a multi-line error.
+            let max_text_height = if connection.is_some() {
+                px(112.)
             } else {
-                18.
+                w.viewport_size().height * 0.32
             };
-            root = root.child(
-                row()
-                    .absolute()
-                    .bottom(px(40.))
-                    .right(px(offset))
-                    .occlude()
-                    .px(px(13.))
-                    .py(px(8.))
-                    .gap(px(9.))
-                    .max_w(px(560.).min(w.viewport_size().width - px(offset + 14.)))
-                    .rounded(px(9.))
-                    .shadow_lg()
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .bg(rgb(p.surface))
-                    .child(ico(
-                        if *err { "circle-x" } else { "circle-check" },
-                        16.,
-                        if *err { p.bad } else { p.accent },
-                    ))
-                    .child(
-                        label(msg.clone(), 13., p.text)
-                            .id("toast-message")
-                            .min_w_0()
-                            .max_h(w.viewport_size().height * 0.32)
-                            .overflow_y_scroll(),
-                    )
-                    .child(self.ib(cx, "关闭提示", "x", false, |a, _, _| a.toast = None))
-                    .with_animation(
-                        "toast-open",
-                        Animation::new(Duration::from_millis(150)),
-                        move |v, t| {
-                            let ease = 1. - (1. - t).powi(3);
-                            v.opacity(ease * fade).bottom(px(34. + 6. * ease))
-                        },
-                    ),
-            )
+            let toast = row()
+                .occlude()
+                .px(px(13.))
+                .py(px(8.))
+                .gap(px(9.))
+                .max_w(px(560.).min(w.viewport_size().width - px(32.)))
+                .rounded(px(9.))
+                .shadow_lg()
+                .border_1()
+                .border_color(rgb(p.line))
+                .bg(rgb(p.surface))
+                .child(ico(
+                    if *err { "circle-x" } else { "circle-check" },
+                    16.,
+                    if *err { p.bad } else { p.accent },
+                ))
+                .child(
+                    label(msg.clone(), 13., p.text)
+                        .id("toast-message")
+                        .min_w_0()
+                        .max_h(max_text_height)
+                        .overflow_y_scroll(),
+                )
+                .child(self.ib(cx, "关闭提示", "x", false, |a, _, _| a.toast = None));
+            root = root.child(window_row().bottom(px(40.)).child(toast).with_animation(
+                "toast-open",
+                Animation::new(Duration::from_millis(150)),
+                move |v, t| {
+                    let ease = 1. - (1. - t).powi(3);
+                    v.opacity(ease * fade).bottom(px(34. + 6. * ease))
+                },
+            ))
         }
         if self.popup.is_some() {
             root = root.child(self.menu(w, cx).with_animation(
@@ -897,8 +898,7 @@ impl Render for Rusth {
                 |v, t| v.opacity(1. - 0.12 * (1. - t).powi(3)),
             ))
         }
-        let inline = matches!(&self.modal, Some(Modal::Name(tab, Some(path))) if self.prefs.sidebar && !self.prefs.commands && self.active == *tab && self.current().is_some_and(|t| t.files.iter().any(|e| &e.path == path)));
-        if self.modal.is_some() && !inline {
+        if modal_open {
             root = root.child(self.overlay(w, cx).with_animation(
                 ("modal-open", self.form_no),
                 Animation::new(Duration::from_millis(150)),

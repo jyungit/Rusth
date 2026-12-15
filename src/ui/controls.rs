@@ -20,6 +20,10 @@ impl Render for Hint {
 pub(super) fn row() -> Div {
     div().flex().items_center()
 }
+// Anchor floating UI to the window, independently of the terminal and sidebar.
+pub(super) fn window_row() -> Div {
+    row().absolute().left_0().right_0().justify_center()
+}
 pub(super) fn col() -> Div {
     div().flex().flex_col()
 }
@@ -532,12 +536,11 @@ impl Rusth {
                     .active(move |s| s.opacity(0.85))
             }),
         );
-        row()
-            .absolute()
-            .inset_0()
+        window_row()
+            .top_0()
+            .bottom_0()
             .occlude()
             .bg(rgba(if p.dark { 0x06090db5 } else { 0x131a2266 }))
-            .justify_center()
             .child(
                 col()
                     .w(px(if wide { 576. } else { 492. }))

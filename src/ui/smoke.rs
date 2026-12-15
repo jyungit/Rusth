@@ -290,6 +290,35 @@ fn check_filtered_favorites(
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
 }
 
+fn check_connection_overlays(
+    view: &Entity<Rusth>,
+    w: &mut Window,
+    c: &mut App,
+    root: &std::path::Path,
+) {
+    view.update(c, |a, c| {
+        a.prefs.sidebar = false;
+        let err = "连接超时，服务器未响应。\n".repeat(12);
+        a.receive(Msg::Failed(a.active, err), w, c);
+        a.error("传输中断，文件未保存。\n".repeat(10));
+        c.notify();
+    });
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("connection-failed.png"))
+        .unwrap();
+    // The bottom notification must leave both action buttons clickable.
+    let x = f32::from(w.viewport_size().width) / 2.;
+    let y = f32::from(w.viewport_size().height) / 2. + 92.;
+    for offset in [-80., -158.] {
+        click(w, c, x + offset, y, MouseButton::Left, 1);
+        assert!(matches!(view.read(c).modal, Some(Modal::Password(..))));
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+        assert!(view.read(c).modal.is_none());
+    }
+}
+
 impl Rusth {
     pub(super) fn smoke(w: &Window, cx: &mut Context<Self>) {
         let Some(port) = std::env::var("RUSTH_SMOKE_PORT")
@@ -307,7 +336,7 @@ impl Rusth {
                 cx.update(|w, c| {
                     w.draw(c).clear(c);
                     let capture = match step {
-                        0 => Some("vault"), 2 => Some("form"), 4 => Some("host"), 11 => Some("session"),
+                        0 => Some("vault"), 2 => Some("form"), 4 => Some("host"), 5 => Some("connected"), 11 => Some("session"),
                         12 => Some("settings"), 14 => Some("library"), 15 => Some("search"), 17 => Some("properties"),
                         20 => Some("compact"), 22 => Some("commands"), 26 => Some("undo"), 31 => Some("rename"), 39 => Some("tabs"), 40 => Some("long-error"),
                         41 => Some("breadcrumbs"), 45 => Some("files-menu"), 47 => Some("retry"), 54 => Some("multi-menu"), 56 => Some("tasks-compact"), _ => None,
@@ -327,6 +356,7 @@ impl Rusth {
                         let view = weak.upgrade().unwrap();
                         check_context_menus(&view, w, c);
                         check_filtered_favorites(&view, w, c, &path);
+                        check_connection_overlays(&view, w, c, &path);
                     }
                     if step == 30 {w.dispatch_keystroke(Keystroke::parse("f2").unwrap(),c); return;}
                     if step == 1 { w.dispatch_keystroke(Keystroke::parse("ctrl-n").unwrap(), c); return; }
@@ -557,6 +587,11 @@ impl Rusth {
                         11 => click(w, c, width - 136., 21., MouseButton::Left, 1),
                         12 => click(w, c, width - 158., 273., MouseButton::Left, 1),
                         13 => w.simulate_mouse_move(point(px(460.), px(300.)), c),
+                        35 => {
+                            // Capture the progress panel before the local server replies.
+                            w.draw(c).clear(c);
+                            w.render_to_image().unwrap().save(path.join("connecting.png")).unwrap();
+                        }
                         16 | 40 => {
                             // Capture the first frame before the async response can be processed.
                             w.draw(c).clear(c);
