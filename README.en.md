@@ -1,28 +1,74 @@
-# Rusth
+<p align="center">
+  <img src="assets/rusth.svg" width="76" height="76" alt="Rusth">
+</p>
+<h1 align="center">Rusth</h1>
+<p align="center">Native SSH terminal and SFTP file manager for Windows</p>
+<p align="center">
+  <a href="https://github.com/jyungit/Rusth/releases/latest"><strong>Download for Windows x64</strong></a> ·
+  <a href="docs/usage.md">User guide (Chinese)</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="README.md">简体中文</a>
+</p>
 
-[简体中文](README.md) · Windows x64 · Rust + GPUI · [MIT](LICENSE)
+When you `cd` into a project, Rusth’s SFTP sidebar can follow your shell. Run a script to generate a report, press `F5` in the file list, then select the CSV and JSON files to download both at once. The next time you need that report, open the Commands tab to reuse the command.
 
-Rusth is a high-performance SSH client for Windows with GPU-accelerated terminal rendering and a built-in SFTP browser. When you tail a busy log, Rusth batches incoming output into fewer redraws. Background tabs keep receiving output without making the active window repaint.
+![Rusth in dark mode with Bash on Ubuntu under WSL generating an access report and both report.csv and report.json selected in the SFTP sidebar](docs/images/bash.png)
 
-Change directories in the shell and the file browser can follow. Open a remote file locally, edit it and send it back without leaving the session.
-
-![Bash and the SFTP browser connected to Ubuntu under WSL](docs/images/bash.png)
+Built with Rust and GPUI, Rusth uses GPU rendering and batches terminal output into fewer redraws when you tail a busy log. Background tabs keep receiving output without triggering redraws of the active window.
 
 ## Get started
 
-Choose `Rusth-<version>-windows-x64-Setup.exe` or extract the ZIP under [Releases](https://github.com/jyungit/Rusth/releases/latest) → **Assets**. The app uses Simplified Chinese and stores settings in the Windows user profile. Windows builds are unsigned. Check the download against `SHA256SUMS.txt` with `Get-FileHash -Algorithm SHA256`.
+Choose a Windows x64 package under **Assets** on [GitHub Releases](https://github.com/jyungit/Rusth/releases/latest). The interface is in Simplified Chinese. You can run Rusth without installing Rust, Node.js or WebView2.
 
-- Press **Ctrl+N** to connect with a password or private key. Confirm the host fingerprint with the server administrator before accepting it.
-- Drag a local file into **文件** to upload it. Right-click remote files for downloads and permissions. Shell directory tracking works best with OSC 7.
-- In **命令**, click a command to insert it or use the send button to run it. Click a marker along the terminal edge to revisit earlier output.
-- **Ctrl+Tab** changes sessions. **Ctrl+B** toggles the sidebar. Use **Ctrl+Shift+B** while tmux or Vim owns the alternate screen.
+| Download | How to run it |
+| --- | --- |
+| `Rusth-<version>-windows-x64-Setup.exe` | Install for the current user and launch Rusth from the Start menu. |
+| `Rusth-<version>-windows-x64.zip` | Extract the archive and run `rusth.exe`. Keep `rusth-mcp.exe` beside it if included. |
 
-Click the MCP icon beside the connection search box to enable the local server. Open **配置指南** to configure `rusth-mcp.exe` as a stdio MCP server. Ask your agent to request access using part of a connection name, hostname or IP address or right-click a host card and choose **Agent 控制**. Compare the pairing ID before approving shell access. The separate Bash terminal shows live output and supports pause, takeover and stop. See the [setup guide](docs/usage.md#agent-终端).
+Windows builds are unsigned. Run this command in PowerShell from your download folder and compare the hash of your file with `SHA256SUMS.txt` from the same release.
 
-Saved credentials use Windows DPAPI. Command history and connection details are stored locally in readable form. Avoid putting secrets in commands. See [security and private reporting](SECURITY.md).
+```powershell
+Get-FileHash -Path .\Rusth-*-windows-x64* -Algorithm SHA256
+```
+
+## Your first session
+
+1. **Connect.** Press `Ctrl+N` and choose password or private key authentication. On first connection or after a host key change, verify the fingerprint with the server administrator over a trusted channel.
+2. **Sync directories.** The file list follows the shell by default. To turn tracking back on, open `…` in Files (文件) and choose 跟随终端目录. To go the other way, click the terminal icon beside the path to move the shell to the folder you’re browsing. Tracking works best with OSC 7. Complex commands and symlinks can affect path detection.
+3. **Transfer files.** Drag local files into the sidebar to upload. Use `Ctrl` or `Shift` to select multiple remote files and download them from the bottom toolbar. Open Tasks (任务) to check progress or retry a failed transfer. To edit a file, right-click it, open it locally and upload your changes. You can undo a batch deletion until the countdown ends.
+4. **Reuse commands.** In Commands (命令), click a command to insert it for editing. To run a single-line command immediately, hover over it and click `↵`. Right-click to pin a command. Click a marker on the right edge of the terminal to jump back to earlier output.
+
+![Rusth in light mode with the report open in the terminal and pinned commands, recent commands and the send button in the sidebar](docs/images/commands.png)
+
+Press `Ctrl+Tab` to switch sessions and `Ctrl+B` to toggle the sidebar. When Vim or tmux uses the alternate screen, Rusth passes `Ctrl+B` through to the remote program. Use `Ctrl+Shift+B` for the sidebar instead. See [shortcuts and file management](docs/usage.md#常用操作).
+
+## Give an agent terminal access (optional)
+
+Rusth v0.3.1 introduces a local MCP server, disabled by default. Rusth handles SSH login, so you can keep passwords and private keys out of the agent conversation. If your release predates v0.3.1, you can [build from source](#build-on-windows) to try it.
+
+1. Click the MCP icon beside the connection search box and check 启用 MCP 服务器. Open the setup guide (配置指南) to configure `rusth-mcp.exe` as a local stdio server in your client.
+2. Ask your agent to “Connect to WSL Ubuntu through Rusth, show the working directory, then release access.” Replace `WSL Ubuntu` with a saved connection name or part of a host address. You can also right-click a host card and select Agent 控制.
+3. Verify the host, account and pairing ID before approving. By default, a separate Bash tab shows commands and output live. Pausing blocks new commands while the current program continues. Taking over revokes access and lets you use the same terminal.
+
+**Only approve clients you trust.** An authorized agent can run multiple commands as the remote user and read their output. The stated purpose does not restrict those permissions. See [MCP setup and authorization](docs/usage.md#agent-终端).
+
+## Local data and security
+
+Both packages use `%APPDATA%\Rusth` by default. Windows DPAPI protects saved passwords and private key passphrases. Connection details, command history and favorite directories may be stored in plain text and survive uninstalling the app. Keep secrets out of commands. See [local data and isolated profiles](docs/usage.md#本地数据) and [security and private reporting](SECURITY.md).
 
 ## Build on Windows
 
-Install the Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Tested with Rust 1.99.1 on x64. Run `cargo run --locked` for development or `cargo build --release --locked` for an optimized binary in `target/release/`.
+Install the Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK on Windows x64. Tested with Rust 1.99.1. The first build downloads the dependencies pinned in `Cargo.lock`.
 
-[Issues](https://github.com/jyungit/Rusth/issues/new/choose) and contributions in English and Chinese are welcome. [Contributing](CONTRIBUTING.md) · [Tests](docs/testing.md) · [Release notes](CHANGELOG.md) · [Third-party licenses](THIRD_PARTY.md)
+```powershell
+# Run the development build
+cargo run --locked
+# Build rusth.exe and rusth-mcp.exe in target/release/
+cargo build --release --locked
+```
+
+[Contributing](CONTRIBUTING.md) · [Tests and WSL integration](docs/testing.md) · [Release process](docs/releasing.md) · [Report an issue](https://github.com/jyungit/Rusth/issues/new/choose)
+
+## License
+
+Rusth’s own code is [MIT licensed](LICENSE). GPUI, Alacritty, Lucide and other dependencies retain their respective licenses. See [third-party notices](THIRD_PARTY.md).
