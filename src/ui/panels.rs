@@ -351,7 +351,10 @@ impl Rusth {
             .gap(px(3.))
             .border_b_1()
             .border_color(rgb(p.line));
-        let mut switch = row().bg(rgb(p.bg)).rounded(px(7.)).p(px(2.));
+        let mut switch = row()
+            .bg(rgb(p.sidebar_switch.track))
+            .rounded(px(7.))
+            .p(px(2.));
         for (mode, name, icon) in [(false, "文件", "folder"), (true, "命令", "terminal")] {
             let active = mode == commands;
             switch = switch.child(
@@ -367,7 +370,7 @@ impl Rusth {
                 .px(px(10.))
                 .gap(px(5.))
                 .rounded(px(6.))
-                .when(active, |v| v.bg(rgb(p.raised)).shadow_sm())
+                .when(active, |v| v.bg(rgb(p.sidebar_switch.selected)).shadow_sm())
                 .child(ico(icon, 14., if active { p.accent } else { p.dim }))
                 .child(
                     label(name, 12., if active { p.accent } else { p.dim })
@@ -932,10 +935,10 @@ impl Rusth {
             }
         };
         let color = match glyph {
-            "folder" => p.accent,
+            "folder" => p.folder,
             "file-archive" => p.warn,
             "file-code" => p.info,
-            "file-image" => 0xbb8bdf,
+            "file-image" => p.image,
             _ => p.dim,
         };
         if matches!(&self.modal, Some(Modal::Name(tab, Some(path))) if *tab == id && path == &e.path)
@@ -1004,7 +1007,7 @@ impl Rusth {
                 }),
             )
             .child(ico(glyph, 15., color))
-            .child(label(name, 13., p.text).flex_1().truncate())
+            .child(label(name, 13., p.filename).flex_1().truncate())
             .child(
                 label(
                     if is_dir {

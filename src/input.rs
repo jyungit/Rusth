@@ -11,6 +11,21 @@ use gpui::{
 
 use unicode_segmentation::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InputColors {
+    pub cursor: u32,
+    pub selection: u32,
+    pub placeholder: Option<u32>,
+}
+impl gpui::Global for InputColors {}
+impl InputColors {
+    pub const DEFAULT: Self = Self {
+        cursor: 0x26b790,
+        selection: 0x3ed2a455,
+        placeholder: None,
+    };
+}
+
 actions!(
     text_input,
     [
@@ -518,9 +533,13 @@ impl Element for TextElement {
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
+        let colors = cx.global::<InputColors>();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), style.color.opacity(0.52))
+            let placeholder = colors
+                .placeholder
+                .map_or_else(|| style.color.opacity(0.52), |color| rgb(color).into());
+            (input.placeholder.clone(), placeholder)
         } else {
             (content, style.color)
         };
@@ -581,7 +600,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(1.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(0x26b790),
+                    rgb(colors.cursor),
                 )),
             )
         } else {
@@ -597,7 +616,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3ed2a455),
+                    rgba(colors.selection),
                 )),
                 None,
             )

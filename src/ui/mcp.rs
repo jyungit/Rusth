@@ -477,15 +477,13 @@ impl Rusth {
         );
         if a.expanded {
             for (index, (name, _)) in DURATIONS.into_iter().enumerate() {
-                duration =
-                    duration.child(
-                        self.option(cx, name, a.duration == index, move |app, _, _| {
-                            if let Some(Modal::Access(a)) = &mut app.modal {
-                                a.duration = index;
-                                a.expanded = false;
-                            }
-                        }),
-                    );
+                let selected_bg = (a.duration == index).then_some(p.selected);
+                duration = duration.child(self.option(cx, name, selected_bg, move |app, _, _| {
+                    if let Some(Modal::Access(a)) = &mut app.modal {
+                        a.duration = index;
+                        a.expanded = false;
+                    }
+                }));
             }
         }
         let check = |title: &'static str, on, enabled: bool, toggle: fn(&mut Access)| {

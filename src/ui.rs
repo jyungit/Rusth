@@ -20,77 +20,9 @@ use std::{
     sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
-#[derive(Clone, Copy)]
-pub struct Palette {
-    pub dark: bool,
-    pub term: u32,
-    pub fg: u32,
-    pub divider: u32,
-    pub accent: u32,
-    bg: u32,
-    surface: u32,
-    raised: u32,
-    hover: u32,
-    line: u32,
-    edge: u32,
-    text: u32,
-    dim: u32,
-    quiet: u32,
-    bad: u32,
-    warn: u32,
-    info: u32,
-    soft: u32,
-    ink: u32,
-}
-impl Palette {
-    pub fn new(dark: bool) -> Self {
-        if dark {
-            Self {
-                dark,
-                term: 0x0a0f14,
-                fg: 0xc6d0dc,
-                divider: 0x202831,
-                accent: 0x3ed2a4,
-                bg: 0x0e1319,
-                surface: 0x141a22,
-                raised: 0x1a222c,
-                hover: 0x222b37,
-                line: 0x2a3441,
-                edge: 0x46525f,
-                text: 0xe6ebf2,
-                dim: 0xa7b4c4,
-                quiet: 0x7c8b9d,
-                bad: 0xf07183,
-                warn: 0xe9a63c,
-                info: 0x74a9f0,
-                soft: 0x19322f,
-                ink: 0x06231a,
-            }
-        } else {
-            Self {
-                dark,
-                term: 0xf8fafb,
-                fg: 0x1a2530,
-                divider: 0xdde2e8,
-                accent: 0x0b7c5c,
-                bg: 0xf5f6f8,
-                surface: 0xffffff,
-                raised: 0xeef1f5,
-                hover: 0xe3e8ef,
-                line: 0xdfe3e9,
-                edge: 0xa9b4c0,
-                text: 0x131a22,
-                dim: 0x4a5765,
-                quiet: 0x5f6c7b,
-                bad: 0xc2384c,
-                warn: 0x9e5f08,
-                info: 0x1f62be,
-                soft: 0xe3f2ed,
-                ink: 0xffffff,
-            }
-        }
-    }
-}
+pub(crate) mod theme;
+pub use theme::Palette;
+
 struct TaskRecord {
     title: String,
     started: chrono::DateTime<chrono::Local>,
@@ -424,8 +356,8 @@ impl Rusth {
             mcp: None,
             state,
             tx,
+            p: theme::resolve(prefs.theme, w.appearance()),
             prefs,
-            p: Palette::new(true),
             focus,
             file_focus: cx.focus_handle(),
             tab_scroll: ScrollHandle::new(),

@@ -88,15 +88,7 @@ impl Rusth {
                 ) {
                     return s.opacity(0.9);
                 }
-                s.bg(rgb(if primary {
-                    if p.dark {
-                        0x5dddb5
-                    } else {
-                        0x096d52
-                    }
-                } else {
-                    p.hover
-                }))
+                s.bg(rgb(if primary { p.accent_hover } else { p.hover }))
             })
             .child(title)
     }
@@ -117,11 +109,7 @@ impl Rusth {
             .flex_shrink_0()
             .when(active, |b| b.bg(rgb(p.soft)))
             .hover(move |s| s.bg(rgb(if id == "关闭窗口" { p.bad } else { p.hover })))
-            .child(ico(
-                svg,
-                15.,
-                if active { p.accent } else { p.dim },
-            ))
+            .child(ico(svg, 15., if active { p.accent } else { p.dim }))
             .tooltip(move |_, c| c.new(|_| Hint(id.into(), p)).into())
     }
     pub(super) fn menu_button(
@@ -191,7 +179,7 @@ impl Rusth {
         &self,
         cx: &Context<Self>,
         text: &'static str,
-        on: bool,
+        selected_bg: Option<u32>,
         func: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let p = self.p;
@@ -201,14 +189,35 @@ impl Rusth {
             .px(px(10.))
             .rounded(px(5.))
             .text_size(px(12.))
-            .text_color(rgb(if on { p.accent } else { p.dim }))
-            .when(on, |v| {
-                v.bg(rgb(if p.dark { p.hover } else { p.surface }))
-                    .shadow_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(if selected_bg.is_some() {
+                p.accent
+            } else {
+                p.dim
+            }))
+            .when_some(selected_bg, |v, bg| {
+                v.bg(rgb(bg)).shadow_sm().font_weight(FontWeight::SEMIBOLD)
             })
             .hover(move |s| s.text_color(rgb(p.accent)))
             .child(text)
+    }
+    fn setting(
+        &self,
+        cx: &Context<Self>,
+        title: &'static str,
+        options: impl IntoIterator<Item = &'static str>,
+        selected: usize,
+        set: fn(&mut Prefs, usize),
+    ) -> Div {
+        let colors = self.p.settings_switch;
+        let mut opts = row().bg(rgb(colors.track)).p(px(2.)).rounded(px(7.));
+        for (i, name) in options.into_iter().enumerate() {
+            let selected_bg = (i == selected).then_some(colors.selected);
+            opts = opts.child(self.option(cx, name, selected_bg, move |a, _, _| {
+                set(&mut a.prefs, i);
+                a.store()
+            }));
+        }
+        row().p(px(6.)).justify_between().child(title).child(opts)
     }
     pub(super) fn overlay(&self, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
@@ -532,7 +541,7 @@ impl Rusth {
             .when(danger, |b| {
                 b.bg(rgb(p.bad))
                     .border_color(rgb(p.bad))
-                    .text_color(white())
+                    .text_color(rgb(p.danger_ink))
                     .active(move |s| s.opacity(0.85))
             }),
         );
@@ -540,7 +549,7 @@ impl Rusth {
             .top_0()
             .bottom_0()
             .occlude()
-            .bg(rgba(if p.dark { 0x06090db5 } else { 0x131a2266 }))
+            .bg(rgba(p.overlay))
             .child(
                 col()
                     .w(px(if wide { 576. } else { 492. }))
@@ -602,7 +611,8 @@ impl Rusth {
             }
         };
         let width = match kind {
-            Popup::Settings | Popup::Add => 304.,
+            Popup::Settings => 328.,
+            Popup::Add => 304.,
             Popup::Mcp => 344.,
             Popup::Command(_) => 164.,
             _ => 218.,
@@ -688,41 +698,28 @@ impl Rusth {
             }
             Popup::Settings => {
                 menu = menu.child(label("外观", 12., p.quiet).px(px(8.)).py(px(5.)));
-                for (i, title, options, selected) in [
-                    (0, "主题", ["系统", "深色", "浅色"], self.prefs.theme),
-                    (
-                        1,
+                menu = menu
+                    .child(self.setting(
+                        cx,
+                        "主题",
+                        theme::THEMES.iter().map(|&(name, _)| name),
+                        self.prefs.theme,
+                        |p, i| p.theme = i,
+                    ))
+                    .child(self.setting(
+                        cx,
                         "命令分隔线",
                         ["关闭", "渐淡", "实线"],
                         self.prefs.divider,
-                    ),
-                    (2, "光标样式", ["方块", "竖线", "下划线"], self.prefs.cursor),
-                ] {
-                    let mut opts = row().bg(rgb(p.raised)).p(px(2.)).rounded(px(7.));
-                    for (j, name) in options.into_iter().enumerate() {
-                        opts = opts.child(self.option(cx, name, j == selected, move |a, _, _| {
-                            match i {
-                                0 => a.prefs.theme = j,
-                                1 => a.prefs.divider = j,
-                                _ => a.prefs.cursor = j,
-                            }
-                            a.store()
-                        }))
-                    }
-                    menu = menu.child(row().p(px(6.)).justify_between().child(title).child(opts))
-                }
-                let mut clicks = row().bg(rgb(p.raised)).p(px(2.)).rounded(px(7.));
-                for (name, single) in [("双击", false), ("单击", true)] {
-                    clicks = clicks.child(self.option(
+                        |p, i| p.divider = i,
+                    ))
+                    .child(self.setting(
                         cx,
-                        name,
-                        self.prefs.parent_single_click == single,
-                        move |a, _, _| {
-                            a.prefs.parent_single_click = single;
-                            a.store();
-                        },
+                        "光标样式",
+                        ["方块", "竖线", "下划线"],
+                        self.prefs.cursor,
+                        |p, i| p.cursor = i,
                     ));
-                }
                 menu = menu
                     .child(
                         label("文件", 12., p.quiet)
@@ -732,13 +729,13 @@ impl Rusth {
                             .border_t_1()
                             .border_color(rgb(p.line)),
                     )
-                    .child(
-                        row()
-                            .p(px(6.))
-                            .justify_between()
-                            .child("返回上一级")
-                            .child(clicks),
-                    );
+                    .child(self.setting(
+                        cx,
+                        "返回上一级",
+                        ["双击", "单击"],
+                        usize::from(self.prefs.parent_single_click),
+                        |p, i| p.parent_single_click = i == 1,
+                    ));
                 menu = menu.child(
                     row()
                         .p(px(6.))

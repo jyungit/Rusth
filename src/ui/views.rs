@@ -113,9 +113,9 @@ impl Rusth {
                     .px(px(8.))
                     .rounded(px(7.))
                     .border_1()
-                    .border_color(rgb(if active { p.line } else { p.surface }))
+                    .border_color(rgb(if active { p.line } else { p.bar }))
                     .flex_shrink_0()
-                    .when(active, |v| v.bg(rgb(p.raised)))
+                    .when(active, |v| v.bg(rgb(p.active_tab)))
                     .hover(move |s| s.bg(rgb(p.hover)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -159,14 +159,14 @@ impl Rusth {
             .gap(px(5.))
             .border_b_1()
             .border_color(rgb(p.line))
-            .bg(rgb(p.surface))
+            .bg(rgb(p.bar))
             .child(
                 row()
                     .size(px(22.))
                     .rounded(px(6.))
                     .justify_center()
-                    .bg(rgb(if p.dark { 0x103229 } else { 0x17212c }))
-                    .child(ico("terminal", 16., 0x68efc5)),
+                    .bg(rgb(p.logo_bg))
+                    .child(ico("terminal", 16., p.logo_fg)),
             )
             .child(
                 label("Rusth", 14., p.text)
@@ -181,7 +181,7 @@ impl Rusth {
                     .gap(px(7.))
                     .rounded(px(6.))
                     .when(self.active == 0, |v| {
-                        v.bg(rgb(p.raised)).border_1().border_color(rgb(p.line))
+                        v.bg(rgb(p.active_tab)).border_1().border_color(rgb(p.line))
                     })
                     .hover(move |v| v.bg(rgb(p.hover)))
                     .child(ico("layout-grid", 14., p.dim))
@@ -198,13 +198,16 @@ impl Rusth {
                     .window_control_area(WindowControlArea::Drag),
             )
             .when(self.current().is_some_and(|t| t.agent.is_none()), |bar| {
-                bar.child(self.ib(
-                    cx,
-                    "切换侧栏 · Ctrl+B",
-                    "panel-right",
-                    self.prefs.sidebar,
-                    |a, w, c| a.toggle_side(w, c),
-                ))
+                bar.child(
+                    self.ib(
+                        cx,
+                        "切换侧栏 · Ctrl+B",
+                        "panel-right",
+                        self.prefs.sidebar,
+                        |a, w, c| a.toggle_side(w, c),
+                    )
+                    .when(self.prefs.sidebar, |b| b.bg(rgb(p.sidebar_toggle))),
+                )
             })
             .child(self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings))
             .child(divider())
@@ -525,10 +528,10 @@ impl Rusth {
             .flex_shrink_0()
             .px(px(13.))
             .gap(px(9.))
-            .bg(rgb(p.surface))
+            .bg(rgb(p.bar))
             .border_t_1()
             .border_color(rgb(p.line))
-            .text_color(rgb(p.quiet))
+            .text_color(rgb(p.bar_text))
             .text_size(px(11.));
         if let Some(t) = self.current() {
             let (state, color) = if t
@@ -786,15 +789,11 @@ impl Rusth {
 }
 impl Render for Rusth {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.p = Palette::new(match self.prefs.theme {
-            1 => true,
-            2 => false,
-            _ => matches!(
-                w.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-        });
+        self.p = theme::resolve(self.prefs.theme, w.appearance());
         let p = self.p;
+        if cx.try_global() != Some(&p.input) {
+            cx.set_global(p.input);
+        }
         let main = if let Some(t) = self.current() {
             let workspace = self.workspace(t, w, cx);
             if let Some(agent) = &t.agent {

@@ -337,7 +337,7 @@ impl Rusth {
                     w.draw(c).clear(c);
                     let capture = match step {
                         0 => Some("vault"), 2 => Some("form"), 4 => Some("host"), 5 => Some("connected"), 11 => Some("session"),
-                        12 => Some("settings"), 14 => Some("library"), 15 => Some("search"), 17 => Some("properties"),
+                        12 => Some("settings"), 13 => Some("gruvbox-dark"), 14 => Some("library"), 15 => Some("search"), 17 => Some("properties"),
                         20 => Some("compact"), 22 => Some("commands"), 26 => Some("undo"), 31 => Some("rename"), 39 => Some("tabs"), 40 => Some("long-error"),
                         41 => Some("breadcrumbs"), 45 => Some("files-menu"), 47 => Some("retry"), 54 => Some("multi-menu"), 56 => Some("tasks-compact"), _ => None,
                     };
@@ -398,6 +398,8 @@ impl Rusth {
                             12 => assert!(matches!(a.popup, Some((Popup::Settings, MenuAnchor::Button(_))))),
                             13 => {
                                 assert!(a.prefs.parent_single_click);
+                                assert_eq!(a.p.fg, 0xebdbb2);
+                                assert_eq!(a.p.term, 0x282828);
                                 a.prefs.parent_single_click = false;
                                 a.select(0,w,c);
                                 a.prefs.theme = 1;
@@ -585,7 +587,14 @@ impl Rusth {
                     if matches!(step, 11 | 39) { w.draw(c).clear(c); }
                     match step {
                         11 => click(w, c, width - 136., 21., MouseButton::Left, 1),
-                        12 => click(w, c, width - 158., 273., MouseButton::Left, 1),
+                        12 => {
+                            click(w, c, width - 180., 101., MouseButton::Left, 1);
+                            assert_eq!(Prefs::load(&path).unwrap().theme, 3);
+                            w.draw(c).clear(c);
+                            w.render_to_image().unwrap().save(path.join("gruvbox-settings.png")).unwrap();
+                            click(w, c, width - 158., 273., MouseButton::Left, 1);
+                            w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+                        }
                         13 => w.simulate_mouse_move(point(px(460.), px(300.)), c),
                         35 => {
                             // Capture the progress panel before the local server replies.

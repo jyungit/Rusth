@@ -7,7 +7,7 @@ use alacritty_terminal::{
     term::{cell::Flags, Config, TermMode},
     vte::{
         self,
-        ansi::{Color, Processor, Rgb},
+        ansi::{Color, NamedColor, Processor, Rgb},
     },
     Term,
 };
@@ -749,12 +749,12 @@ impl Terminal {
             if c.c == ' '
                 && !selected
                 && !focused_cursor
-                && c.bg == Color::Named(vte::ansi::NamedColor::Background)
+                && c.bg == Color::Named(NamedColor::Background)
                 && !flags.intersects(Flags::INVERSE | Flags::ALL_UNDERLINES)
             {
                 continue;
             }
-            let mut fg = ansi(c.fg, colors);
+            let (mut fg, opacity) = foreground(c.fg, flags, colors);
             let mut bg = ansi(c.bg, colors);
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg)
@@ -773,7 +773,7 @@ impl Terminal {
             if selected {
                 w.paint_quad(fill(
                     cell_bounds,
-                    Hsla::from(rgb(colors.accent)).opacity(0.28),
+                    Hsla::from(rgb(colors.accent)).opacity(colors.selection_opacity),
                 ))
             }
             if focused_cursor {
@@ -804,8 +804,7 @@ impl Terminal {
             {
                 continue;
             }
-            let color =
-                Hsla::from(rgb(fg)).opacity(if flags.contains(Flags::DIM) { 0.6 } else { 1. });
+            let color = Hsla::from(rgb(fg)).opacity(opacity);
             let style = flags & (Flags::BOLD | Flags::ITALIC);
             let ascii = c.c.is_ascii_graphic() && c.zerowidth().is_none();
             if let Some(run) = &mut batch {
@@ -895,6 +894,20 @@ impl GlyphRun {
         let _ = line.paint(self.at, px(h), TextAlign::Left, None, w, cx);
     }
 }
+fn foreground(c: Color, flags: Flags, p: Palette) -> (u32, f32) {
+    if flags.contains(Flags::DIM) {
+        if let Some(dim) = &p.dim_ansi {
+            match c {
+                Color::Named(n) => return (palette(n.to_dim() as usize, p), 1.),
+                Color::Indexed(i @ 0..=7) => return (dim[i as usize], 1.),
+                Color::Indexed(i @ 8..=15) => return (p.ansi[i as usize - 8], 1.),
+                _ => (),
+            }
+        }
+        return (ansi(c, p), 0.6);
+    }
+    (ansi(c, p), 1.)
+}
 fn ansi(c: Color, p: Palette) -> u32 {
     match c {
         Color::Named(n) => palette(n as usize, p),
@@ -903,19 +916,8 @@ fn ansi(c: Color, p: Palette) -> u32 {
     }
 }
 fn palette(i: usize, p: Palette) -> u32 {
-    let a = if p.dark {
-        [
-            0x1b242e, 0xf07183, 0x3ed2a4, 0xe9a63c, 0x74a9f0, 0xc79af5, 0x5cc4d6, 0xc6d0dc,
-            0x55677a, 0xff8fa3, 0x8be6bd, 0xffc266, 0x9cc4ff, 0xdfb9ff, 0x086df0, 0xecf2f8,
-        ]
-    } else {
-        [
-            0x3c4652, 0xb3261e, 0x0b6b4c, 0x7a5d00, 0x1257b8, 0x8b2c8f, 0x0c6b78, 0x5f6c7b,
-            0x5f6c7b, 0xc2384c, 0x0a7a53, 0x85660a, 0x2a72d4, 0xa845ab, 0x0d7484, 0x1a2530,
-        ]
-    };
     match i {
-        0..=15 => a[i],
+        0..=15 => p.ansi[i],
         16..=231 => {
             let n = i - 16;
             let v = |x: usize| [0, 95, 135, 175, 215, 255][x % 6];
@@ -924,7 +926,12 @@ fn palette(i: usize, p: Palette) -> u32 {
         232..=255 => (8 + 10 * (i as u32 - 232)) * 0x010101,
         257 => p.term,
         258 => p.accent,
-        259..=266 => a[i - 259],
+        259..=266 => p
+            .dim_ansi
+            .as_ref()
+            .map_or(p.ansi[i - 259], |dim| dim[i - 259]),
+        267 => p.bright_fg,
+        268 => p.dim_fg,
         _ => p.fg,
     }
 }
@@ -957,16 +964,17 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::{
-        palette, Color, Column, Dimensions, Flags, GridSize, Input, Keystroke, Line, Palette,
-        Prefs, Rgb, TermMode, Terminal,
+        foreground, palette, Color, Column, Dimensions, Flags, GridSize, Input, Keystroke, Line,
+        NamedColor, Prefs, Rgb, TermMode, Terminal,
     };
+    use crate::ui::theme::{DARK, GRUVBOX_DARK, LIGHT};
     fn session() -> Terminal {
         let mut t = Terminal::new();
         t.online = true;
         t
     }
     fn feed(t: &mut Terminal, s: &str) -> (Option<String>, Option<String>) {
-        t.write(s.as_bytes(), &Prefs::default(), Palette::new(true))
+        t.write(s.as_bytes(), &Prefs::default(), DARK)
     }
     #[test]
     fn fine_wheel_deltas_accumulate_until_a_line_or_direction_change() {
@@ -1029,9 +1037,30 @@ mod tests {
         assert!(line[Column(1)].flags.contains(Flags::WIDE_CHAR_SPACER));
         assert_eq!(line[Column(2)].c, 'a');
         assert_eq!(line[Column(3)].fg, Color::Indexed(202));
-        assert_eq!(palette(202, Palette::new(false)), 0xff5f00);
+        assert_eq!(palette(202, LIGHT), 0xff5f00);
         t.select_all();
         assert!(t.selection().unwrap().contains("中ab"));
+    }
+    #[test]
+    fn gruvbox_terminal_colors() {
+        let p = GRUVBOX_DARK;
+        assert_eq!(palette(NamedColor::Foreground as usize, p), 0xebdbb2);
+        assert_eq!(palette(NamedColor::Background as usize, p), 0x282828);
+        assert_eq!(palette(NamedColor::Cursor as usize, p), 0x83a598);
+        assert_eq!(palette(NamedColor::BrightForeground as usize, p), 0xfbf1c7);
+        assert_eq!(palette(3, p), 0xd79921);
+        assert_eq!(palette(11, p), 0xfabd2f);
+        let dim = |color| foreground(color, Flags::DIM, p);
+        assert_eq!(dim(Color::Named(NamedColor::Foreground)), (0x766b5d, 1.));
+        assert_eq!(dim(Color::Named(NamedColor::Yellow)), (0x966a17, 1.));
+        assert_eq!(dim(Color::Indexed(3)), (0x966a17, 1.));
+        assert_eq!(dim(Color::Indexed(11)), (0xd79921, 1.));
+        assert_eq!(palette(202, p), 0xff5f00);
+        assert_eq!(palette(239, p), 0x4e4e4e);
+        assert_eq!(
+            foreground(Color::Spec(Rgb { r: 1, g: 2, b: 3 }), Flags::empty(), p),
+            (0x010203, 1.)
+        );
     }
     #[test]
     fn osc7_fragmented_paths_and_controls() {
@@ -1069,7 +1098,7 @@ mod tests {
         assert_eq!(enter(&t), "\r");
         feed(&mut t, "\x1b[?1049h\x1b[?2004h\x1b[?1000h\x1b[>1u");
         assert!(t.alt());
-        t.reset(&Prefs::default(), Palette::new(false));
+        t.reset(&Prefs::default(), LIGHT);
         assert!(!t.alt() && !t.online);
         assert!(!t
             .term
