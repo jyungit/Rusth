@@ -119,7 +119,7 @@ impl Rusth {
             .hover(move |s| s.bg(rgb(if id == "关闭窗口" { p.bad } else { p.hover })))
             .child(ico(
                 svg,
-                if svg == "mcp" { 17. } else { 15. },
+                15.,
                 if active { p.accent } else { p.dim },
             ))
             .tooltip(move |_, c| c.new(|_| Hint(id.into(), p)).into())
@@ -644,7 +644,7 @@ impl Rusth {
                     .p(px(14.))
                     .gap(px(12.))
                     .child(
-                        row().gap(px(8.)).child(ico("mcp", 17., p.text)).child(
+                        row().gap(px(8.)).child(ico("mcp", 16., p.text)).child(
                             label("MCP 服务器", 14., p.text).font_weight(FontWeight::SEMIBOLD),
                         ),
                     )
