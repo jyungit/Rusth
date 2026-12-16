@@ -517,6 +517,42 @@ async fn sftp_server_version_round_trip() {
 }
 
 #[tokio::test]
+async fn rejected_integration_exec_reopens_an_ordinary_pty() {
+    let temporary = tempfile::tempdir().unwrap();
+    let port = start_server(temporary.path().join("remote")).await;
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let connect = |approval| {
+        SshSession::connect_with_shell(
+            "127.0.0.1".into(),
+            port,
+            "tester".into(),
+            Credentials::Password("test-password".into()),
+            Arc::new(
+                KnownHosts::open(temporary.path().join("hosts.json"))
+                    .unwrap()
+                    .approving_host_key(approval),
+            ),
+            rusth_core::ShellIntegration::Auto,
+            Arc::new({
+                let sender = sender.clone();
+                move |event| {
+                    let _ = sender.send(event);
+                }
+            }),
+        )
+    };
+    let unknown = connect(None).await;
+    let session = connect(Some(approved_fingerprint(&unknown))).await.unwrap();
+    wait_for_output(&mut receiver, b"test@rusth:~$").await;
+    session
+        .write(b"echo after-fallback\r".to_vec())
+        .await
+        .unwrap();
+    wait_for_output(&mut receiver, b"after-fallback").await;
+    session.disconnect().await.unwrap();
+}
+
+#[tokio::test]
 async fn password_pty_and_sftp_round_trip() {
     let temporary = tempfile::tempdir().unwrap();
     let port = start_server(temporary.path().join("remote")).await;
@@ -896,6 +932,7 @@ async fn vault_keeps_private_key_path_without_saving_secrets() {
         key_path: Some("C:\\Users\\tester\\.ssh\\id_ed25519".into()),
         passphrase: None,
         save_secret: false,
+        shell_integration: Default::default(),
     };
     let saved = vault.save(&input).await.unwrap();
     assert!(!saved.has_saved_secret);
@@ -932,6 +969,7 @@ async fn transient_password_is_used_without_being_persisted() {
         key_path: None,
         passphrase: None,
         save_secret: false,
+        shell_integration: Default::default(),
     };
     let saved = vault.save(&input).await.unwrap();
     assert!(!std::fs::read_to_string(&path)
@@ -961,6 +999,7 @@ async fn vault_encrypts_password_with_dpapi() {
         key_path: None,
         passphrase: None,
         save_secret: true,
+        shell_integration: Default::default(),
     };
     let saved = vault.save(&input).await.unwrap();
     assert!(saved.has_saved_secret);

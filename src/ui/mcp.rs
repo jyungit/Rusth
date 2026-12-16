@@ -553,6 +553,7 @@ mod tests {
             username: "tester".into(),
             auth_method: AuthMethod::Password,
             has_saved_secret: false,
+            shell_integration: Default::default(),
             key_path: None,
             updated_at: String::new(),
         }

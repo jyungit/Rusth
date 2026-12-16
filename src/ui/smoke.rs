@@ -335,6 +335,16 @@ impl Rusth {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
                 cx.update(|w, c| {
                     w.draw(c).clear(c);
+                    if step == 2 {
+                        let view = weak.upgrade().unwrap();
+                        assert_eq!(view.read(c).shell_integration, ShellIntegration::Detect);
+                        let center = w.viewport_size().map(f32::from) * 0.5;
+                        for (offset, mode) in [(241., ShellIntegration::Auto), (141., ShellIntegration::Off), (191., ShellIntegration::Detect)] {
+                            click(w, c, center.width + offset, center.height + 168., MouseButton::Left, 1);
+                            assert_eq!(view.read(c).shell_integration, mode);
+                            w.draw(c).clear(c);
+                        }
+                    }
                     let capture = match step {
                         0 => Some("vault"), 2 => Some("form"), 4 => Some("host"), 5 => Some("connected"), 11 => Some("session"),
                         12 => Some("settings"), 13 => Some("gruvbox-dark"), 14 => Some("library"), 15 => Some("search"), 17 => Some("properties"),
@@ -359,7 +369,11 @@ impl Rusth {
                         check_connection_overlays(&view, w, c, &path);
                     }
                     if step == 30 {w.dispatch_keystroke(Keystroke::parse("f2").unwrap(),c); return;}
-                    if step == 1 { w.dispatch_keystroke(Keystroke::parse("ctrl-n").unwrap(), c); return; }
+                    if step == 1 {
+                        w.dispatch_keystroke(Keystroke::parse("ctrl-n").unwrap(), c);
+                        w.draw(c).clear(c);
+                        return;
+                    }
                     if (6..=9).contains(&step) {
                         let command = ["pwd", "ls", "whoami", "date"][step-6];
                         for i in 0..command.len() { w.dispatch_keystroke(Keystroke::parse(&command[i..i+1]).unwrap(), c); }

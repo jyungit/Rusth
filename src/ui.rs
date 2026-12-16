@@ -12,7 +12,7 @@ use gpui::{prelude::*, *};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rusth_core::{
     sftp, AuthMethod, ConnectionInfo, ConnectionInput, ConnectionStage, DownloadItem, HostKeyInfo,
-    RemoteEntry, RemoteEntryKind, SessionEvent, UploadItem,
+    RemoteEntry, RemoteEntryKind, SessionEvent, ShellIntegration, UploadItem,
 };
 use std::{
     ops::Range,
@@ -240,6 +240,7 @@ pub struct Rusth {
     filter_open: bool,
     fav_index: Option<usize>,
     key: bool,
+    shell_integration: ShellIntegration,
     save: bool,
     checked: bool,
     revealed: bool,
@@ -376,6 +377,7 @@ impl Rusth {
             filter_open: false,
             fav_index: None,
             key: false,
+            shell_integration: ShellIntegration::default(),
             save: false,
             checked: false,
             revealed: false,

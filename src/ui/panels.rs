@@ -220,7 +220,7 @@ impl Rusth {
             host = host.child(
                 self.ib(cx, "滚动到底部", "arrow-down", false, |a, _, _| {
                     if let Some(t) = a.terminal() {
-                        t.scroll(-10000)
+                        t.follow()
                     }
                 })
                 .absolute()
@@ -247,7 +247,10 @@ impl Rusth {
                     2 => 12.,
                     _ => 9.,
                 };
-                let color = if m.command.starts_with("rm ") || m.command.starts_with("sudo rm ") {
+                let color = if m.status.is_some_and(|code| code != 0)
+                    || m.command.starts_with("rm ")
+                    || m.command.starts_with("sudo rm ")
+                {
                     p.bad
                 } else if dist == 0 {
                     p.accent
@@ -284,14 +287,20 @@ impl Rusth {
                             .bg(Hsla::from(rgb(color)).opacity([1., 0.68, 0.52, 0.3][dist.min(3)])),
                     )
                     .when(dist == 0, |b| {
+                        let mut preview = m.command.clone();
+                        if let Some(code) = m.status {
+                            preview.push_str(&format!("  ·  退出码 {code}"));
+                        }
+                        if let Some(duration) = m.duration {
+                            preview.push_str(&format!("  ·  {:.2}s", duration.as_secs_f32()));
+                        }
+                        let width = (preview.chars().count() as f32 * 8.0 + 22.).clamp(64., 340.);
                         b.child(
-                            label(m.command.clone(), 12., p.text)
+                            label(preview, 12., p.text)
                                 .font_family("Consolas")
                                 .absolute()
                                 .right(px(36.))
-                                .w(px(
-                                    (m.command.chars().count() as f32 * 8.0 + 22.).clamp(64., 340.)
-                                ))
+                                .w(px(width))
                                 .truncate()
                                 .py(px(5.))
                                 .px(px(8.))

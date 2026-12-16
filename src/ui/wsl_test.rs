@@ -264,6 +264,8 @@ impl Rusth {
                                 1 if trial.agent => 117,
                                 120 => 2,
                                 3 if trial.agent => 115,
+                                7 => 124,
+                                124 => 8,
                                 116 => 109,
                                 114 => 121,
                                 _ => step + 1,
@@ -327,6 +329,9 @@ impl Rusth {
                     self.fields[i].update(c, |f, c| f.set(v, c));
                 }
                 self.save = false;
+                if !run.agent {
+                    self.shell_integration = ShellIntegration::Auto;
+                }
                 self.confirm(!run.agent, w, c);
             }
             117 => {
@@ -380,7 +385,7 @@ impl Rusth {
             }
             5 => {
                 wait!(prompt && screen.contains("Hello, Rusth!"));
-                self.send("printf '\\033[38;2;62;210;164m原生终端 · Ubuntu / WSL 2\\033[0m\\n'\r");
+                self.send("sleep 0.25 && printf '\\033[38;2;62;210;164m原生终端 · Ubuntu / WSL 2\\033[0m\\n'\r");
             }
             6 => {
                 wait!(prompt && screen.lines().any(|s| s.starts_with("原生终端")));
@@ -389,10 +394,40 @@ impl Rusth {
             7 => {
                 wait!(prompt && screen.contains("欢迎.txt"));
                 assert_eq!(t.unwrap().term.markers.len(), 4);
+                for block in &t.unwrap().term.markers {
+                    assert_eq!(block.status, Some(0));
+                    assert!(block.duration.is_some());
+                }
                 self.toast = None;
                 capture = Some("bash");
+                self.send("cd /nonexistent\r");
             }
-            8 => self.send("cd '中文 目录'\r"),
+            124 => {
+                wait!(prompt && t.unwrap().term.markers.len() == 5);
+                let last = t.unwrap().term.markers.last().unwrap();
+                assert_eq!(last.status, Some(1));
+                assert!(last.duration.is_some());
+                capture = Some("command-results");
+                self.send("\r\r");
+            }
+            8 => {
+                let lines = screen.trim_end();
+                wait!(
+                    prompt
+                        && lines
+                            .lines()
+                            .rev()
+                            .take_while(|s| s.trim_end().ends_with('$'))
+                            .count()
+                            == 3
+                );
+                let term = &t.unwrap().term;
+                assert_eq!(term.markers.len(), 5);
+                let current = lines.lines().count() as i32 - 1;
+                assert!(term.dividers().ends_with(&[current - 2, current]));
+                capture = Some("empty-enter");
+                self.send("cd '中文 目录'\r");
+            }
             9 => {
                 wait!(prompt && idle && t.unwrap().path == format!("{demo}/中文 目录"));
                 self.send("cd -\r");

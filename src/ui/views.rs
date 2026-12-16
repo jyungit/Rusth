@@ -794,7 +794,7 @@ impl Rusth {
                 self.copy_selection(cx)
             } else if ctrl && key == "end" && !self.current().is_some_and(|t| t.term.alt()) {
                 if let Some(term) = self.terminal() {
-                    term.scroll(-5000);
+                    term.follow();
                 }
             } else if ctrl && key == "v" && app_shortcuts {
                 self.clip(w, cx)

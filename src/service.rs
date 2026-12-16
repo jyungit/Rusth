@@ -125,6 +125,7 @@ pub fn spec(c: &ConnectionInfo, secret: Option<String>) -> ConnectionInput {
         key_path: c.key_path.clone(),
         passphrase: if key { secret } else { None },
         save_secret: c.has_saved_secret,
+        shell_integration: c.shell_integration,
     }
 }
 impl AppState {
@@ -165,12 +166,13 @@ impl AppState {
             let hosts = Arc::new(
                 KnownHosts::open(self.dir.join("known_hosts.json"))?.approving_host_key(approval),
             );
-            let connecting = SshSession::connect_with_known_hosts(
+            let connecting = SshSession::connect_with_shell(
                 c.host.clone(),
                 c.port,
                 c.username.clone(),
                 credentials,
                 hosts,
+                c.shell_integration,
                 Arc::new(move |e| {
                     let _ = out.try_send(Msg::Ssh(id, e));
                 }),

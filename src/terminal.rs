@@ -14,6 +14,10 @@ use alacritty_terminal::{
 use gpui::*;
 use std::{cell::RefCell, rc::Rc, time::Instant};
 use tokio::sync::mpsc::UnboundedSender;
+mod blocks;
+mod layout;
+use blocks::{CommandBlock, Prompt, ShellEvent};
+use layout::TerminalLayout;
 #[derive(Clone, Default)]
 struct Listener(Rc<RefCell<Vec<Event>>>);
 impl EventListener for Listener {
@@ -26,7 +30,8 @@ struct Shell {
     cwd: Option<String>,
     modifiers: bool,
     ready: Option<bool>,
-    clear: bool,
+    event: Option<ShellEvent>,
+    ignore_markers: bool,
 }
 impl vte::Perform for Shell {
     fn osc_dispatch(&mut self, p: &[&[u8]], _: bool) {
@@ -62,11 +67,18 @@ impl vte::Perform for Shell {
                     }
                 }
             }
-            b"133" | b"633" => match p[1] {
-                b"B" => self.ready = Some(true),
-                b"A" | b"C" | b"D" => self.ready = Some(false),
-                _ => (),
-            },
+            b"133" | b"633" if !self.ignore_markers => {
+                self.event = match p[1] {
+                    b"A" if !p.contains(&b"k=s".as_slice()) => Some(ShellEvent::Prompt),
+                    b"B" => Some(ShellEvent::Input),
+                    b"C" => Some(ShellEvent::Output),
+                    b"D" => Some(ShellEvent::End(
+                        p.get(2)
+                            .and_then(|s| std::str::from_utf8(s).ok()?.parse().ok()),
+                    )),
+                    _ => None,
+                };
+            }
             _ => (),
         }
     }
@@ -74,9 +86,15 @@ impl vte::Perform for Shell {
         let mut it = p.iter().map(|x| x[0]);
         match (inter, c, it.next()) {
             (b">", 'm', Some(4)) => self.modifiers = it.next().unwrap_or(0) != 0,
-            (b"", 'J', Some(2 | 3)) => self.clear = true,
+            (b"", 'J', Some(2 | 3)) => self.event = Some(ShellEvent::Clear),
+            (b"?", 'h' | 'l', _) if p.iter().any(|m| matches!(m[0], 47 | 1047 | 1049)) => {
+                self.event = Some(ShellEvent::Screen)
+            }
             _ => (),
         }
+    }
+    fn terminated(&self) -> bool {
+        self.event.is_some()
     }
 }
 #[derive(Clone, Copy)]
@@ -92,11 +110,6 @@ impl Dimensions for GridSize {
         self.0
     }
 }
-pub struct Marker {
-    pub command: String,
-    pub row: i32,
-    anchor: String,
-}
 pub struct Terminal {
     term: Term<Listener>,
     listener: Listener,
@@ -105,7 +118,13 @@ pub struct Terminal {
     shell: Shell,
     pub writer: Option<UnboundedSender<Input>>,
     pub read_only: bool,
-    pub markers: Vec<Marker>,
+    pub markers: Vec<CommandBlock>,
+    pending: Option<Prompt>,
+    output_dividers: Vec<blocks::OutputDivider>,
+    execution: Option<blocks::Execution>,
+    layout: TerminalLayout,
+    reading: Option<i32>,
+    reflow: Option<blocks::Reflow>,
     pub hover: Option<usize>,
     pub jump: Option<(usize, Instant)>,
     pub rect: Bounds<Pixels>,
@@ -143,6 +162,12 @@ impl Terminal {
             writer: None,
             read_only: false,
             markers: vec![],
+            pending: None,
+            output_dividers: vec![],
+            execution: None,
+            layout: TerminalLayout::default(),
+            reading: None,
+            reflow: None,
             hover: None,
             jump: None,
             rect: Bounds::default(),
@@ -162,6 +187,9 @@ impl Terminal {
     }
     pub fn alt(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+    pub fn set_integration(&mut self, mode: rusth_core::ShellIntegration) {
+        self.shell.ignore_markers = mode == rusth_core::ShellIntegration::Off;
     }
     pub fn size(&self) -> (u32, u32) {
         (self.term.columns() as _, self.term.screen_lines() as _)
@@ -187,7 +215,9 @@ impl Terminal {
             return false;
         }
         if text.ends_with('\r') && !self.alt() {
-            self.submitted = Some(self.logical().1);
+            let (row, prompt) = self.logical();
+            self.remember_prompt(row);
+            self.submitted = Some(prompt);
         }
         true
     }
@@ -239,66 +269,8 @@ impl Terminal {
                 _ => (),
             }
         }
-        let _ = p;
+        self.update_layout(p.divider != 0);
         (self.shell.cwd.take(), clip)
-    }
-    fn advance(&mut self, bytes: &[u8]) {
-        let alt = self.alt();
-        let before = self.term.history_size() as i32;
-        // Reserve a bounded extra batch so we can measure how many rows moved
-        // even when scrollback was already full. No scanning 5,000 rows per LF.
-        if !alt && !self.markers.is_empty() {
-            let limit = 10_000 + self.term.screen_lines();
-            self.term.grid_mut().update_history(limit);
-        }
-        self.scanner.advance(&mut self.shell, bytes);
-        self.parser.advance(&mut self.term, bytes);
-        if self.alt() || self.shell.clear {
-            self.prompt = None;
-            self.submitted = None;
-        }
-        if !self.alt() {
-            let delta = self.term.history_size() as i32 - before;
-            self.term.grid_mut().update_history(5000);
-            if !alt && self.shell.clear {
-                self.markers.clear();
-                self.jump = None;
-                self.hover = None;
-            } else if !alt && delta != 0 {
-                let top = self.term.topmost_line().0;
-                self.markers.retain_mut(|m| {
-                    m.row -= delta;
-                    m.row >= top
-                });
-            }
-        }
-        self.shell.clear = false;
-    }
-    fn finish_command(&mut self) {
-        let Some(prompt) = self.submitted.take() else {
-            return;
-        };
-        if self.alt() {
-            return;
-        }
-        let (row, anchor) = self.logical();
-        let Some(command) = anchor
-            .strip_prefix(&prompt)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return;
-        };
-        let command = command.to_owned();
-        self.completed = Some(command.clone());
-        self.markers.push(Marker {
-            row,
-            anchor,
-            command,
-        });
-        if self.markers.len() > 500 {
-            self.markers.remove(0);
-        }
     }
     #[cfg(feature = "smoke")]
     pub fn screen(&self) -> String {
@@ -311,6 +283,11 @@ impl Terminal {
     pub fn scrollback_len(&self) -> usize {
         self.term.history_size()
     }
+    #[cfg(feature = "smoke")]
+    pub fn dividers(&self) -> &[i32] {
+        &self.layout.dividers
+    }
+    #[cfg(any(test, feature = "smoke"))]
     fn row(&self, i: i32) -> String {
         self.term
             .bounds_to_string(
@@ -336,39 +313,14 @@ impl Terminal {
         );
         (first, text.trim_end_matches(['\n', '\r']).to_owned())
     }
-    fn reanchor(&mut self) {
-        if self.markers.is_empty() || self.alt() {
-            return;
-        }
-        let mut row = self.term.bottommost_line().0;
-        let mut found = Vec::new();
-        for mut mark in std::mem::take(&mut self.markers).into_iter().rev() {
-            let mut i = row;
-            while i >= self.term.topmost_line().0 {
-                let line = self.row(i);
-                if !line.is_empty()
-                    && (line == mark.anchor
-                        || mark.anchor.starts_with(&line)
-                        || line.starts_with(&mark.anchor))
-                {
-                    mark.row = i;
-                    found.push(mark);
-                    row = i - 1;
-                    break;
-                }
-                i -= 1
-            }
-        }
-        found.reverse();
-        self.markers = found;
-    }
     pub fn ready(&self) -> bool {
         if self.alt() || !self.online || self.prompt.is_some() || self.submitted.is_some() {
             return false;
         }
-        let (_, line) = self.logical();
         self.shell.ready.unwrap_or_else(|| {
-            line.trim_end()
+            self.logical()
+                .1
+                .trim_end()
                 .ends_with(['$', '#', '%', '>', '❯', '➜', 'λ'])
         })
     }
@@ -380,18 +332,27 @@ impl Terminal {
             if matches!(text, "\x03" | "\x15") {
                 self.prompt = None;
                 self.submitted = None;
+                if text == "\x03" {
+                    self.pending = None;
+                    self.shell.ready = None;
+                }
             } else {
                 if self.ready() {
-                    self.prompt = Some(self.logical().1);
+                    let (row, prompt) = self.logical();
+                    self.remember_prompt(row);
+                    self.prompt = Some(prompt);
                 }
                 if text.ends_with('\r') && !text.starts_with('\x1b') {
-                    self.submitted = self.prompt.take();
+                    // A second Enter can arrive before the first remote echo.
+                    if let Some(prompt) = self.prompt.take() {
+                        self.submitted = Some(prompt);
+                    }
                     self.shell.ready = None;
                 }
             }
         }
         self.term.selection = None;
-        self.term.scroll_display(Scroll::Bottom);
+        self.follow();
         self.raw(text.as_bytes().to_vec());
     }
     pub fn paste(&mut self, s: &str) -> bool {
@@ -524,27 +485,6 @@ impl Terminal {
         };
         sum.trunc() as i32
     }
-    pub fn scroll(&mut self, n: i32) {
-        self.term.scroll_display(Scroll::Delta(n))
-    }
-    pub fn jump_to(&mut self, i: usize) {
-        if let Some(mark) = self.markers.get(i) {
-            let delta = -mark.row - self.term.grid().display_offset() as i32;
-            self.scroll(delta);
-            self.jump = Some((i, Instant::now()))
-        }
-    }
-    pub fn scroll_info(&self) -> (f32, f32) {
-        let history = self.term.history_size();
-        let max = f32::from(self.rect.size.height);
-        let h = (max * self.term.screen_lines() as f32 / self.term.total_lines() as f32)
-            .max(22.)
-            .min(max);
-        (
-            (max - h) * (1. - self.term.grid().display_offset() as f32 / history.max(1) as f32),
-            h,
-        )
-    }
     pub fn grab_scrollbar(&mut self, y: Pixels) {
         let (top, h) = self.scroll_info();
         let grab = f32::from(y - self.rect.top()) - top;
@@ -561,25 +501,13 @@ impl Terminal {
         let ratio = ((f32::from(y - self.rect.top()) - self.scroll_drag.unwrap_or(h / 2.))
             / (f32::from(self.rect.size.height) - h).max(1.))
         .clamp(0., 1.);
-        self.scroll(
-            ((1. - ratio) * self.term.history_size() as f32).round() as i32
-                - self.term.grid().display_offset() as i32,
-        )
-    }
-    pub fn scrollable(&self) -> bool {
-        self.term.history_size() > 0 && !self.alt()
-    }
-    pub fn scrolled(&self) -> bool {
-        self.term.grid().display_offset() > 0
+        self.seek(ratio);
     }
     fn pos(&self, at: Point<Pixels>) -> (CellPos, Side) {
         let x = f32::from(at.x - self.rect.left()) / self.cw;
-        let y = f32::from(at.y - self.rect.top()) / self.lh;
+        let y = f32::from(at.y - self.rect.top());
         let pt = CellPos::new(
-            Line(
-                (y as usize).min(self.term.screen_lines() - 1) as i32
-                    - self.term.grid().display_offset() as i32,
-            ),
+            Line(self.layout.row_at(y)),
             Column((x as usize).min(self.term.columns() - 1)),
         );
         (
@@ -677,30 +605,22 @@ impl Terminal {
         let cols = (f32::from(rect.size.width) / self.cw).floor().max(2.) as usize;
         let rows = (f32::from(rect.size.height) / self.lh).floor().max(1.) as usize;
         if self.size() != (cols as u32, rows as u32) {
-            self.term.resize(GridSize(cols, rows));
-            if !self.alt() {
-                self.reanchor()
-            }
+            self.resize_grid(GridSize(cols, rows));
             self.resized()
         }
+        self.update_layout(p.divider != 0);
         let content = self.term.renderable_content();
         let cursor = content.cursor.point;
-        let offset = content.display_offset as i32;
         let origin = |c: CellPos| {
             point(
                 rect.left() + px(c.column.0 as f32 * self.cw),
-                rect.top() + px((c.line.0 + offset) as f32 * self.lh),
+                rect.top() + px(self.layout.row_y(c.line.0)),
             )
         };
         self.caret = Bounds::new(origin(cursor), size(px(self.cw), px(self.lh)));
         if !self.alt() {
-            for (i, m) in self.markers.iter().enumerate() {
-                let row = m.row + offset;
-                if row < 0 || row >= rows as i32 {
-                    continue;
-                }
-                let pos = point(rect.left(), rect.top() + px(row as f32 * self.lh));
-                if let Some((_, started)) = self.jump.filter(|(n, _)| *n == i) {
+            if let Some((i, started)) = self.jump {
+                if let Some(m) = self.markers.get(i).filter(|m| self.layout.visible(m.row)) {
                     let elapsed = started.elapsed().as_secs_f32();
                     let fade = if cx.reduce_motion() {
                         1.
@@ -708,6 +628,7 @@ impl Terminal {
                         ((1.4 - elapsed) / 0.40).clamp(0., 1.)
                     };
                     if elapsed < 1.4 {
+                        let pos = origin(CellPos::new(Line(m.row), Column(0)));
                         w.paint_quad(fill(
                             Bounds::new(pos, size(rect.size.width, px(self.lh))),
                             Hsla::from(rgb(colors.accent)).opacity(0.18 * fade),
@@ -717,28 +638,19 @@ impl Terminal {
                         }
                     }
                 }
-                if p.divider != 0 {
-                    let line = Bounds::new(pos, size(rect.size.width, px(1.)));
-                    if p.divider == 1 {
-                        w.paint_quad(fill(
-                            line,
-                            linear_gradient(
-                                90.,
-                                linear_color_stop(rgb(colors.divider), 0.38),
-                                linear_color_stop(transparent_black(), 1.),
-                            ),
-                        ))
-                    } else {
-                        w.paint_quad(fill(line, rgb(colors.divider)))
-                    }
-                }
             }
+            self.paint_dividers(p, colors, w, cx);
         }
         // Shape adjacent ASCII together. Wide, combining and fallback glyphs
         // stay pinned to the exact column reported by the terminal grid.
         let mut batch: Option<GlyphRun> = None;
         let dimensions = (fs, self.lh);
         for cell in content.display_iter {
+            if cell.point.column.0 == 0
+                && self.layout.row_y(cell.point.line.0) >= f32::from(rect.size.height)
+            {
+                break;
+            }
             let c = cell.cell;
             let flags = c.flags;
             let focused_cursor = focused
@@ -939,7 +851,13 @@ impl Terminal {
     pub fn reset(&mut self, p: &Prefs, colors: Palette) {
         self.writer = None;
         self.online = false;
-        self.shell = Shell::default();
+        self.shell = Shell {
+            ignore_markers: self.shell.ignore_markers,
+            ..Default::default()
+        };
+        self.pending = None;
+        self.execution = None;
+        self.reading = None;
         self.scanner = vte::Parser::new();
         self.parser = Processor::new();
         self.prompt = None;
@@ -975,6 +893,247 @@ mod tests {
     }
     fn feed(t: &mut Terminal, s: &str) -> (Option<String>, Option<String>) {
         t.write(s.as_bytes(), &Prefs::default(), DARK)
+    }
+    const PROMPT: &str = "\x1b]133;A\x07host\r\nλ \x1b]133;B\x07";
+
+    #[test]
+    fn empty_enter_keeps_the_divider_below_output() {
+        let mut t = session();
+        feed(&mut t, "$ ");
+        t.input("ls\r");
+        feed(&mut t, "ls\r\none\r\n$ ");
+        assert_eq!(t.completed.take().as_deref(), Some("ls"));
+        assert_eq!(t.layout.dividers, [2]);
+        for (input, row) in [("", 3), ("", 4), ("   ", 5)] {
+            t.input(&format!("{input}\r"));
+            feed(&mut t, &format!("{input}\r\n$ "));
+            assert_eq!(t.layout.dividers, [2, row]);
+            assert!(t.outcome_at(2).unwrap().status.is_none());
+            assert!(t.outcome_at(row).is_none());
+            assert!(t.completed.is_none());
+            assert_eq!(t.markers.len(), 1);
+        }
+        t.input("pwd\r");
+        feed(&mut t, "pwd\r\n/home\r\n$ ");
+        assert_eq!(t.markers[1].row, 5);
+        assert_eq!(t.completed.as_deref(), Some("pwd"));
+        assert_eq!(t.layout.dividers, [2, 5, 7]);
+    }
+
+    #[test]
+    fn rapid_empty_enters_keep_the_next_command_on_its_own_row() {
+        let mut t = session();
+        feed(&mut t, "$ ");
+        t.input("ls\r");
+        feed(&mut t, "ls\r\none\r\n$ ");
+        t.input("\r");
+        t.input("\r");
+        feed(&mut t, "\r\n$ \r\n$ ");
+        assert_eq!(t.layout.dividers, [2, 4]);
+        t.input("pwd\r");
+        feed(&mut t, "pwd\r\n/home\r\n$ ");
+        assert_eq!(t.markers[1].row, 4);
+        assert_eq!(t.layout.dividers, [2, 4, 6]);
+    }
+
+    #[test]
+    fn empty_prompt_divider_follows_output_through_reflow_and_scrollback() {
+        let mut t = session();
+        feed(&mut t, "$ ");
+        t.input("ls\r");
+        feed(&mut t, "ls\r\nabcdefghijk\r\n$ ");
+        t.input("\r");
+        feed(&mut t, "\r\n$ ");
+        t.resize_grid(GridSize(8, 4));
+        t.update_layout(true);
+        assert_eq!(t.layout.dividers.len(), 2);
+        let row = t.layout.dividers[0];
+        assert_eq!(t.row(row - 1), "ijk");
+        t.update_layout(false);
+        assert!(t.layout.dividers.is_empty());
+        feed(&mut t, "\x1b[?1049h\x1b[2J");
+        assert!(t.layout.dividers.is_empty());
+        t.resize_grid(GridSize(20, 4));
+        feed(&mut t, "\x1b[?1049l");
+        feed(&mut t, &"\r\n".repeat(8));
+        let row = t.layout.dividers[0];
+        assert!(row < 0);
+        assert_eq!(t.row(row - 1), "abcdefghijk");
+        feed(&mut t, &"\r\n".repeat(5100));
+        assert!(t.output_dividers.is_empty());
+    }
+
+    #[test]
+    fn empty_enter_keeps_multiline_prompt_divider_across_packets() {
+        for protocol in ["133", "633"] {
+            let mut t = session();
+            let prompt = PROMPT.replace("133", protocol);
+            let end = format!("\x1b]{protocol};D;0\x07");
+            feed(&mut t, &prompt);
+            t.input("ls\r");
+            feed(
+                &mut t,
+                &format!("ls\r\n\x1b]{protocol};C\x07one\r\n{end}{prompt}"),
+            );
+            assert_eq!(t.layout.dividers, [3]);
+            t.input("\r");
+            for &byte in format!("\r\n{end}{prompt}").as_bytes() {
+                t.write(&[byte], &Prefs::default(), DARK);
+                assert_eq!(t.layout.dividers.first(), Some(&3));
+                assert_eq!(t.outcome_at(3).unwrap().status, Some(0));
+            }
+            assert!(t.ready());
+            assert_eq!(t.layout.dividers, [3, 5]);
+            assert!(t.outcome_at(5).is_none());
+            assert_eq!(t.markers.len(), 1);
+        }
+    }
+
+    #[test]
+    fn multiline_prompt_and_command_events_across_every_packet_boundary() {
+        let response = format!("false\r\n\x1b]133;C\x07message\r\n\x1b]133;D;1\x1b\\{PROMPT}");
+        for split in 0..=response.len() {
+            let mut t = session();
+            feed(&mut t, PROMPT);
+            assert!(t.ready());
+            assert!(t.layout.dividers.is_empty());
+            t.input("false\r");
+            t.write(&response.as_bytes()[..split], &Prefs::default(), DARK);
+            t.write(&response.as_bytes()[split..], &Prefs::default(), DARK);
+            assert_eq!(t.completed.as_deref(), Some("false"));
+            assert_eq!(t.markers[0].status, Some(1));
+            assert!(t.markers[0].duration.is_some());
+            let result = t.outcome_at(3).unwrap();
+            assert_eq!(result.status, Some(1));
+            assert_eq!(result.duration, t.markers[0].duration);
+            assert!(t.ready());
+            assert_eq!(t.layout.dividers, [3]);
+            assert_eq!(t.layout.row_y(3), 3. * t.lh + 13.);
+            assert_eq!(t.layout.row_y(4), t.layout.row_y(3) + t.lh);
+            t.input("pwd\r");
+            feed(&mut t, "pwd\r\n");
+            assert_eq!(t.markers[1].row, 3);
+            assert_eq!(t.layout.dividers, [3]);
+        }
+    }
+    #[test]
+    fn prompt_after_an_unmatched_echo_does_not_require_a_saved_command() {
+        let mut t = session();
+        feed(&mut t, "\x1b]633;A\x07custom:\x1b]633;B\x07\r\n\x1b]633;C\x07out\r\n\x1b]633;D;0\x07\x1b]633;A\x07next:\x1b]633;B\x07");
+        assert_eq!(t.layout.dividers, [2]);
+        assert_eq!(t.outcome_at(2).unwrap().status, Some(0));
+        assert!(t.completed.is_none() && t.markers.is_empty());
+    }
+    #[test]
+    fn integration_can_be_disabled_and_osc_does_not_supply_history() {
+        let mut t = session();
+        t.set_integration(rusth_core::ShellIntegration::Off);
+        feed(&mut t, "\x1b]633;A\x07custom:\x1b]633;B\x07");
+        assert!(!t.ready());
+        t.set_integration(rusth_core::ShellIntegration::Detect);
+        feed(&mut t, "\r\n\x1b]633;A\x07custom:\x1b]633;B\x07");
+        assert!(t.ready());
+        feed(
+            &mut t,
+            "\x1b]633;E;fake command\x07\x1b]633;C\x07Password: ",
+        );
+        t.input("secret\r");
+        feed(&mut t, "\r\n\x1b]633;D;2\x07");
+        assert!(t.completed.is_none() && t.markers.is_empty());
+    }
+
+    #[test]
+    fn variable_gaps_map_mouse_selection_and_reporting_without_changing_grid() {
+        use gpui::{point, px, MouseDownEvent, MouseMoveEvent};
+        let mut t = session();
+        t.rect.origin = point(px(10.), px(8.));
+        feed(&mut t, "$ ");
+        t.input("ls\r");
+        feed(&mut t, "ls\r\none\r\n$ ");
+        let original = t.size();
+        assert_eq!(t.layout.dividers, [2]);
+        let at = |x: f32, y: f32| point(px(10. + x), px(8. + y));
+        assert_eq!(t.layout.divider_y(2), 42.);
+        assert_eq!(t.pos(at(1., 41.)).0.line, Line(1));
+        assert_eq!(t.pos(at(1., 47.)).0.line, Line(2));
+        t.start_select(&MouseDownEvent {
+            position: at(0., 24.),
+            click_count: 1,
+            ..Default::default()
+        });
+        t.drag(&MouseMoveEvent {
+            position: at(6., 53.),
+            ..Default::default()
+        });
+        assert_eq!(t.selection().as_deref(), Some("one\n$"));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        t.writer = Some(tx);
+        feed(&mut t, "\x1b[?1000h\x1b[?1006h");
+        assert!(t.mouse(at(8., 63.), 0, false, false));
+        assert!(matches!(rx.try_recv(), Ok(Input::Bytes(b)) if b==b"\x1b[<0;2;3M"));
+        t.update_layout(false);
+        assert_eq!(t.layout.row_y(2), 36.);
+        assert!(t.layout.dividers.is_empty());
+        assert_eq!(t.size(), original);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn extra_scroll_is_reachable_even_before_alacritty_has_history() {
+        let mut t = session();
+        t.resize_grid(GridSize(30, 5));
+        t.rect.size.height = gpui::px(90.);
+        feed(&mut t, "$ ");
+        for _ in 0..2 {
+            t.input("ls\r");
+            feed(&mut t, "ls\r\none\r\n$ ");
+        }
+        assert_eq!(t.term.history_size(), 0);
+        assert!(t.scrollable() && !t.scrolled());
+        assert_eq!(t.layout.row_y(4), 72.);
+        feed(&mut t, "\x1b[H");
+        assert_eq!(t.layout.row_y(0), 0.);
+        assert_eq!(t.layout.row_y(4), 72.);
+        feed(&mut t, "\x1b[5;3H");
+        t.scroll(1);
+        assert!(t.scrolled());
+        t.scroll(1);
+        assert_eq!(t.layout.row_y(0), 0.);
+        t.input("ls\r");
+        assert!(!t.scrolled());
+        feed(&mut t, "ls\r\ntwo\r\n$ ");
+        t.jump_to(0);
+        assert_eq!(t.layout.row_y(t.markers[0].row), 0.);
+        feed(&mut t, "\r\nmore\r\n");
+        assert_eq!(t.layout.row_y(t.markers[0].row), 0.);
+        t.follow();
+        assert_eq!(t.layout.row_y(4), 72.);
+    }
+
+    #[test]
+    fn repeated_wrapped_commands_keep_their_starts_after_normal_and_alt_resize() {
+        let mut t = session();
+        feed(&mut t, "$ ");
+        for _ in 0..3 {
+            t.input("abcdefghijk\r");
+            feed(&mut t, "abcdefghijk\r\nabcdefghijk\r\n$ ");
+        }
+        t.resize_grid(GridSize(8, 9));
+        t.update_layout(true);
+        for m in &t.markers {
+            assert!(t.row(m.row).starts_with("$ abc"));
+        }
+        feed(&mut t, "\x1b[?1049h\x1b[2J\x1b]133;A\x07");
+        assert!(t.alt() && t.layout.dividers.is_empty());
+        t.resize_grid(GridSize(30, 10));
+        feed(&mut t, "\x1b[?1049l");
+        assert_eq!(t.markers.len(), 3);
+        for m in &t.markers {
+            assert_eq!(t.row(m.row), "$ abcdefghijk");
+        }
+        assert_eq!(t.layout.dividers.len(), 3);
+        feed(&mut t, "\x1b[2J\x1b[H$ ");
+        assert!(t.markers.is_empty() && t.layout.dividers.is_empty());
     }
     #[test]
     fn fine_wheel_deltas_accumulate_until_a_line_or_direction_change() {
@@ -1151,8 +1310,8 @@ mod tests {
         feed(&mut t, &"line\r\n".repeat(120));
         assert_eq!(t.term.history_size(), 5000);
         assert_eq!(t.row(t.markers[0].row), "$ whoami");
-        t.term.resize(GridSize(72, 24));
-        t.reanchor();
+        t.resize_grid(GridSize(72, 24));
+        t.update_layout(true);
         assert_eq!(t.row(t.markers[0].row), "$ whoami");
         t.jump_to(0);
         assert!(t.scrolled());

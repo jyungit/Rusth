@@ -56,13 +56,21 @@ impl Rusth {
     }
     pub(super) fn start(
         &mut self,
-        c: ConnectionInfo,
+        mut c: ConnectionInfo,
         secret: Option<String>,
         target: Option<LoginTarget>,
         approved: Option<String>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A duplicate tab or reconnect can carry an old copy of the profile.
+        // Never carry an opt-in to a changed or deleted destination.
+        c.shell_integration = self
+            .connections
+            .iter()
+            .find(|saved| agent_control::same_host(saved, &c))
+            .map(|saved| saved.shell_integration)
+            .unwrap_or_default();
         if c.auth_method == AuthMethod::Password && !c.has_saved_secret && secret.is_none() {
             self.show(Modal::Password(c, target), w, cx);
             return;
@@ -70,6 +78,7 @@ impl Rusth {
         self.serial += 1;
         let id = self.serial;
         let mut tab = Session::new(id, c.clone(), secret.clone());
+        tab.term.set_integration(c.shell_integration);
         let banner = format!("\x1b[90mRusth SSH · {}\x1b[0m\r\n\r\n", tab.host());
         tab.term.write(banner.as_bytes(), &self.prefs, self.p);
         let cancel = tab.cancel.clone();
@@ -83,7 +92,8 @@ impl Rusth {
             if old.failed.is_some() {
                 tab.reconnecting = true;
                 std::mem::swap(&mut tab.term, &mut old.term);
-                tab.term.reset(&self.prefs, self.p)
+                tab.term.reset(&self.prefs, self.p);
+                tab.term.set_integration(c.shell_integration);
             }
             self.sessions[index] = tab
         } else {
@@ -116,6 +126,7 @@ impl Rusth {
         match &m {
             Modal::Form(id) => {
                 let c = self.connections.iter().find(|c| Some(&c.id) == id.as_ref());
+                self.shell_integration = c.map(|c| c.shell_integration).unwrap_or_default();
                 self.save = c.is_some_and(|c| c.has_saved_secret);
                 self.key = c.is_some_and(|c| c.auth_method == AuthMethod::PrivateKey);
                 self.fields = vec![
@@ -252,6 +263,7 @@ impl Rusth {
                     password: if !key { secret.clone() } else { None },
                     passphrase: if key { secret.clone() } else { None },
                     save_secret: self.save,
+                    shell_integration: self.shell_integration,
                 };
                 self.saving = true;
                 self.state.run(async move {

@@ -363,6 +363,38 @@ impl Rusth {
                             )),
                         ),
                     );
+                let mut choices = row()
+                    .bg(rgb(p.settings_switch.track))
+                    .p(px(2.))
+                    .rounded(px(7.));
+                for (mode, title) in [
+                    (ShellIntegration::Off, "关闭"),
+                    (ShellIntegration::Detect, "仅检测"),
+                    (ShellIntegration::Auto, "自动"),
+                ] {
+                    choices = choices.child(self.option(
+                        cx,
+                        title,
+                        (self.shell_integration == mode).then_some(p.settings_switch.selected),
+                        move |a, _, _| a.shell_integration = mode,
+                    ));
+                }
+                let hint = match self.shell_integration {
+                    ShellIntegration::Off => "根据常见提示符识别命令，忽略命令块标记。",
+                    ShellIntegration::Detect => "识别已有的命令标记，不执行启动脚本。",
+                    ShellIntegration::Auto => "每次连接时在远端运行临时脚本，支持 Bash 和 Zsh。",
+                };
+                body = body.child(
+                    col()
+                        .gap(px(4.))
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(label("Shell 集成", 13., p.text))
+                                .child(choices),
+                        )
+                        .child(label(hint, 12., p.dim)),
+                );
                 if id.is_some() {
                     "编辑连接"
                 } else {

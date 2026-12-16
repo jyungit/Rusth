@@ -55,6 +55,7 @@ impl Vault {
                 username: connection.username.clone(),
                 auth_method: connection.auth_method.clone(),
                 has_saved_secret: connection.credential.is_some(),
+                shell_integration: connection.shell_integration,
                 key_path: connection.key_path.clone(),
                 updated_at: connection.updated_at.clone(),
             })
@@ -176,6 +177,7 @@ impl Vault {
             auth_method: input.auth_method.clone(),
             key_path,
             credential,
+            shell_integration: input.shell_integration,
             updated_at: utc_now(),
         };
         if let Some(index) = self.data.connections.iter().position(|item| item.id == id) {
@@ -310,8 +312,12 @@ mod tests {
             key_path: None,
             passphrase: None,
             save_secret: false,
+            shell_integration: ShellIntegration::Auto,
         };
         let saved = vault.save(&input).await.unwrap();
+        assert_eq!(saved.shell_integration, ShellIntegration::Auto);
+        let reopened = Vault::open(vault.path.clone()).await.unwrap();
+        assert_eq!(reopened.list()[0].shell_integration, ShellIntegration::Auto);
         vault.path = temporary.path().join("blocked");
         std::fs::create_dir(&vault.path).unwrap();
         input.id = Some(saved.id);
@@ -319,6 +325,15 @@ mod tests {
         assert!(vault.save(&input).await.is_err());
         assert_eq!(vault.list().len(), 1);
         assert_eq!(vault.list()[0].host, "old.example");
+    }
+
+    #[tokio::test]
+    async fn legacy_connections_only_detect_shell_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.json");
+        std::fs::write(&path, r#"{"connections":[{"id":"legacy","name":"legacy","host":"test","port":22,"username":"tester","auth_method":"password","updated_at":""}]}"#).unwrap();
+        let vault = Vault::open(path).await.unwrap();
+        assert_eq!(vault.list()[0].shell_integration, ShellIntegration::Detect);
     }
 
     #[tokio::test]
@@ -338,6 +353,7 @@ mod tests {
             key_path: None,
             passphrase: None,
             save_secret: true,
+            shell_integration: Default::default(),
         };
         let Ok(saved) = vault.save(&input).await else {
             // 非 Windows 平台没有安全凭据存储，带凭据的保存会被直接拒掉。
@@ -413,6 +429,7 @@ mod tests {
             key_path: Some("C:\\keys\\id_ed25519".into()),
             passphrase: None,
             save_secret: false,
+            shell_integration: Default::default(),
         };
         let request = ConnectionInput {
             key_path: None,

@@ -314,6 +314,28 @@ pub struct SshSession {
     input: tokio::sync::mpsc::Sender<TerminalCommand>,
 }
 
+fn shell_startup() -> String {
+    let script = include_str!("shell/start.sh")
+        .replace("@BASH@", include_str!("shell/init.bash"))
+        .replace("@ZSH@", include_str!("shell/init.zsh"))
+        .replace("\r\n", "\n");
+    format!("exec sh -c '{}'", script.replace('\'', "'\\''"))
+}
+
+async fn request_accepted(channel: &mut russh::Channel<russh::client::Msg>) -> bool {
+    // OpenSSH may adjust the initial window before acknowledging exec.
+    while let Some(msg) = channel.wait().await {
+        match msg {
+            russh::ChannelMsg::Success => return true,
+            russh::ChannelMsg::Failure | russh::ChannelMsg::Close | russh::ChannelMsg::Eof => {
+                return false
+            }
+            _ => continue,
+        }
+    }
+    false
+}
+
 /// A fresh Bash shell with per-command markers for the Agent terminal.
 pub fn agent_shell(nonce: uuid::Uuid) -> String {
     // PS0 is expanded after reading a complete command, before execution.
@@ -440,6 +462,27 @@ impl SshSession {
         known_hosts: Arc<KnownHosts>,
         event_hook: Arc<dyn Fn(SessionEvent) + Send + Sync>,
     ) -> Result<Self> {
+        Self::connect_with_shell(
+            host,
+            port,
+            username,
+            credentials,
+            known_hosts,
+            ShellIntegration::Detect,
+            event_hook,
+        )
+        .await
+    }
+
+    pub async fn connect_with_shell(
+        host: String,
+        port: u16,
+        username: String,
+        credentials: Credentials,
+        known_hosts: Arc<KnownHosts>,
+        integration: ShellIntegration,
+        event_hook: Arc<dyn Fn(SessionEvent) + Send + Sync>,
+    ) -> Result<Self> {
         let terminal_channel = Arc::new(Mutex::new(None));
         let handler = ClientHandler::new(
             host.clone(),
@@ -517,12 +560,37 @@ impl SshSession {
             });
         });
 
-        let channel = handle.channel_open_session().await?;
+        let mut channel = handle.channel_open_session().await?;
         *terminal_channel.lock().unwrap() = Some(channel.id());
         channel
             .request_pty(true, "xterm-256color", 100, 30, 0, 0, &[])
             .await?;
-        channel.request_shell(true).await?;
+        if integration == ShellIntegration::Auto {
+            // Never type setup commands into a live PTY (it may be reading a password).
+            // Only start the wrapper after the PTY is accepted. An exec refusal
+            // leaves the server free to close the channel, so retry on a fresh one.
+            let accepted = tokio::time::timeout(Duration::from_secs(15), async {
+                if !request_accepted(&mut channel).await {
+                    return Ok::<_, russh::Error>(false);
+                }
+                channel.exec(true, shell_startup()).await?;
+                Ok(request_accepted(&mut channel).await)
+            })
+            .await
+            .map_err(|_| CoreError::Channel("Shell 集成启动超时，请改用「仅检测」重试".into()))??;
+            if !accepted {
+                *terminal_channel.lock().unwrap() = None;
+                let _ = channel.close().await;
+                channel = handle.channel_open_session().await?;
+                *terminal_channel.lock().unwrap() = Some(channel.id());
+                channel
+                    .request_pty(true, "xterm-256color", 100, 30, 0, 0, &[])
+                    .await?;
+                channel.request_shell(true).await?;
+            }
+        } else {
+            channel.request_shell(true).await?;
+        }
         let (incoming, terminal_writer) = channel.split();
         // ClientHandler already forwards PTY output and exit status. russh also
         // queues each message for this reader before calling the handler. Keeping

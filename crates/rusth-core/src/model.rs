@@ -47,6 +47,15 @@ pub enum AuthMethod {
     PrivateKey,
 }
 
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ShellIntegration {
+    Off,
+    #[default]
+    Detect,
+    Auto,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionInput {
@@ -64,6 +73,8 @@ pub struct ConnectionInput {
     pub passphrase: Option<String>,
     #[serde(default)]
     pub save_secret: bool,
+    #[serde(default)]
+    pub shell_integration: ShellIntegration,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +87,8 @@ pub struct ConnectionInfo {
     pub username: String,
     pub auth_method: AuthMethod,
     pub has_saved_secret: bool,
+    #[serde(default)]
+    pub shell_integration: ShellIntegration,
     pub key_path: Option<String>,
     pub updated_at: String,
 }
@@ -98,6 +111,8 @@ pub(crate) struct StoredConnection {
     #[serde(default)]
     pub(crate) key_path: Option<String>,
     pub(crate) credential: Option<String>,
+    #[serde(default)]
+    pub(crate) shell_integration: ShellIntegration,
     pub(crate) updated_at: String,
 }
 
