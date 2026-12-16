@@ -26,16 +26,16 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             mcp_enabled: false,
-            theme: 0,
+            theme: 3,
             cursor: 0,
-            divider: 1,
+            divider: 2,
             font: 12,
             width: 360.,
             sidebar: true,
             commands: false,
             follow: true,
             parent_single_click: false,
-            undo: 6,
+            undo: 3,
             history: vec![],
             favorites: Default::default(),
         }
