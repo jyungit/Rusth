@@ -138,13 +138,14 @@ impl Rusth {
             28.
         };
         div()
+            .size(px(side))
             .flex_shrink_0()
             .on_children_prepainted(move |children, _, _| bounds.set(children[0]))
             .child(
                 self.ib(cx, id, icon, active, move |a, _, _| {
                     a.popup = Some((kind.clone(), MenuAnchor::Button(target.get())));
                 })
-                .size(px(side))
+                .size_full()
                 .when(mcp, |b| {
                     b.bg(rgb(self.p.surface))
                         .border_1()

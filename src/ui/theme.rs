@@ -6,7 +6,7 @@ pub(super) const THEMES: &[(&str, Option<Palette>)] = &[
     ("系统", None),
     ("深色", Some(DARK)),
     ("浅色", Some(LIGHT)),
-    ("Gruvbox Dark", Some(GRUVBOX_DARK)),
+    ("灰色", Some(GRUVBOX_DARK)),
 ];
 
 pub(super) fn resolve(index: usize, appearance: WindowAppearance) -> Palette {

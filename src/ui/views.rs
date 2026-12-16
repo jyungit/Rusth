@@ -1,5 +1,9 @@
 use super::controls::*;
 use super::*;
+
+// 30 px tabs, 6 px above and below, plus the bottom border.
+pub(super) const TITLE_BAR_HEIGHT: f32 = 43.;
+
 impl Rusth {
     pub(super) fn copy(&mut self, s: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(s));
@@ -64,6 +68,10 @@ impl Rusth {
     }
     fn title(&self, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
+        // Snap both insets alike, even when a control spans an odd number of device pixels.
+        let content_height = w.pixel_snap(px(TITLE_BAR_HEIGHT)) - w.pixel_snap(px(1.));
+        let item_height = |inset| content_height - w.pixel_snap(px(inset)) * 2.;
+        let button_height = item_height(7.);
         let mut tabs = row()
             .id("tabs")
             .track_scroll(&self.tab_scroll)
@@ -109,7 +117,7 @@ impl Rusth {
             tabs = tabs.child(
                 action(cx, ("tab", id), move |a, w, c| a.select(id, w, c))
                     .gap(px(7.))
-                    .h(px(30.))
+                    .h(item_height(6.))
                     .px(px(8.))
                     .rounded(px(7.))
                     .border_1()
@@ -145,14 +153,14 @@ impl Rusth {
         }
         let divider = || {
             div()
-                .h(px(18.))
+                .h(item_height(12.))
                 .w(px(1.))
                 .bg(rgb(p.line))
                 .mx(px(5.))
                 .flex_shrink_0()
         };
         row()
-            .h(px(44.))
+            .h(px(TITLE_BAR_HEIGHT))
             .flex_shrink_0()
             .pl(px(12.))
             .pr(px(6.))
@@ -162,7 +170,8 @@ impl Rusth {
             .bg(rgb(p.bar))
             .child(
                 row()
-                    .size(px(22.))
+                    .w(px(22.))
+                    .h(item_height(10.))
                     .rounded(px(6.))
                     .justify_center()
                     .bg(rgb(p.logo_bg))
@@ -176,7 +185,7 @@ impl Rusth {
             .child(divider())
             .child(
                 action(cx, "vault", |a, w, c| a.select(0, w, c))
-                    .h(px(30.))
+                    .h(item_height(6.))
                     .px(px(9.))
                     .gap(px(7.))
                     .rounded(px(6.))
@@ -191,7 +200,10 @@ impl Rusth {
                     ),
             )
             .child(tabs)
-            .child(self.menu_button(cx, "添加连接或会话", "plus", Popup::Add))
+            .child(
+                self.menu_button(cx, "添加连接或会话", "plus", Popup::Add)
+                    .h(button_height),
+            )
             .child(
                 spacer()
                     .h_full()
@@ -206,14 +218,21 @@ impl Rusth {
                         self.prefs.sidebar,
                         |a, w, c| a.toggle_side(w, c),
                     )
+                    .h(button_height)
                     .when(self.prefs.sidebar, |b| b.bg(rgb(p.sidebar_toggle))),
                 )
             })
-            .child(self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings))
+            .child(
+                self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings)
+                    .h(button_height),
+            )
             .child(divider())
-            .child(self.ib(cx, "最小化", "minus", false, |_, w, _| {
-                w.minimize_window()
-            }))
+            .child(
+                self.ib(cx, "最小化", "minus", false, |_, w, _| {
+                    w.minimize_window()
+                })
+                .h(button_height),
+            )
             .child(
                 self.ib(
                     cx,
@@ -222,15 +241,19 @@ impl Rusth {
                     false,
                     |_, w, _| w.zoom_window(),
                 )
+                .h(button_height)
                 .window_control_area(WindowControlArea::Max),
             )
-            .child(self.ib(cx, "关闭窗口", "x", false, |a, w, c| {
-                if a.sessions.is_empty() {
-                    w.remove_window()
-                } else {
-                    a.show(Modal::Quit, w, c)
-                }
-            }))
+            .child(
+                self.ib(cx, "关闭窗口", "x", false, |a, w, c| {
+                    if a.sessions.is_empty() {
+                        w.remove_window()
+                    } else {
+                        a.show(Modal::Quit, w, c)
+                    }
+                })
+                .h(button_height),
+            )
     }
     fn vault(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.p;

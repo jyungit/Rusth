@@ -77,7 +77,8 @@ impl Trial {
         let image = w.render_to_image().unwrap();
         let (width, height) = image.dimensions();
         let scale = width as f32 / f32::from(w.viewport_size().width);
-        let track = (44. * scale).round() as u32..height - (26. * scale).round() as u32;
+        let top = f32::from(w.pixel_snap(px(views::TITLE_BAR_HEIGHT))) * scale;
+        let track = top.round() as u32..height - (26. * scale).round() as u32;
         let green = |y: u32| image.get_pixel(1, y)[1];
         let y = track.clone().max_by_key(|&row| green(row)).unwrap();
         let offset = (track.len() as f32 * 0.075) as u32;

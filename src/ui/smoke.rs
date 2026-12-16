@@ -588,7 +588,7 @@ impl Rusth {
                     match step {
                         11 => click(w, c, width - 136., 21., MouseButton::Left, 1),
                         12 => {
-                            click(w, c, width - 180., 101., MouseButton::Left, 1);
+                            click(w, c, width - 158., 101., MouseButton::Left, 1);
                             assert_eq!(Prefs::load(&path).unwrap().theme, 3);
                             w.draw(c).clear(c);
                             w.render_to_image().unwrap().save(path.join("gruvbox-settings.png")).unwrap();
