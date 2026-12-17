@@ -423,7 +423,7 @@ impl Rusth {
             .track_focus(&self.file_focus)
             .h_full()
             .flex_shrink_0()
-            .bg(rgb(p.surface))
+            .bg(rgb(p.sidebar_bg))
             .border_l_1()
             .border_color(rgb(p.line))
             .child(header);

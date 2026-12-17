@@ -61,6 +61,7 @@ def main():
         'Rusth adapts the GPUI input example. See THIRD_PARTY.md in the source distribution.',
         'The unmodified MPL-2.0 source of option-ext is available at its download URL below.', '',
         f'Lucide icons | ISC and MIT [{reference(ASSETS / "LUCIDE-LICENSE")}]',
+        f'Ayu Dark colors adapted from Zed Industries | MIT [{reference(ASSETS / "AYU-LICENSE")}]',
         f'Gruvbox Dark colors adapted from Zed Industries | MIT [{reference(ASSETS / "GRUVBOX-LICENSE")}]',
         f'GPUI input example | Apache-2.0 [{reference(ASSETS / "GPUI-LICENSE")}]',
     ]

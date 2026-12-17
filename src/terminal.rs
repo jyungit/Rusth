@@ -1201,6 +1201,19 @@ mod tests {
         assert!(t.selection().unwrap().contains("中ab"));
     }
     #[test]
+    fn ayu_dark_terminal_colors() {
+        assert_eq!(palette(NamedColor::Foreground as usize, DARK), 0xc9cec6);
+        assert_eq!(palette(NamedColor::Background as usize, DARK), 0x171818);
+        assert_eq!(palette(NamedColor::Cursor as usize, DARK), 0x8ecbb8);
+        assert_eq!(palette(2, DARK), 0xa7cc8c);
+        assert_eq!(palette(10, DARK), 0xc0e6a5);
+        let dim = |color| foreground(color, Flags::DIM, DARK);
+        assert_eq!(dim(Color::Named(NamedColor::Foreground)), (0x8d9993, 1.));
+        assert_eq!(dim(Color::Named(NamedColor::Green)), (0x7d996c, 1.));
+        assert_eq!(dim(Color::Indexed(2)), (0x7d996c, 1.));
+        assert_eq!(dim(Color::Indexed(10)), (0xa7cc8c, 1.));
+    }
+    #[test]
     fn gruvbox_terminal_colors() {
         let p = GRUVBOX_DARK;
         assert_eq!(palette(NamedColor::Foreground as usize, p), 0xebdbb2);
