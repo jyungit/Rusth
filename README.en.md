@@ -10,11 +10,26 @@
   <a href="README.md">简体中文</a>
 </p>
 
-When you `cd` into a project, Rusth’s SFTP sidebar can follow your shell. Run a script to generate a report, press `F5` in the file list, then select the CSV and JSON files to download both at once. The next time you need that report, open the Commands tab to reuse the command.
+When you `cd` into a project, Rusth’s SFTP sidebar can follow your shell. Run a script and check its exit status and elapsed time below the output. Press `F5` in the file list to refresh, then select the CSV and JSON reports to download them together.
 
-![Rusth in dark mode with Bash on Ubuntu under WSL generating an access report and both report.csv and report.json selected in the SFTP sidebar](docs/images/bash.png)
+![Rusth in dark mode with the script’s exit status and elapsed time in Bash and both report.csv and report.json selected in the SFTP sidebar](docs/images/bash.png)
 
 Built with Rust and GPUI, Rusth uses GPU rendering and batches terminal output into fewer redraws when you tail a busy log. Background tabs keep receiving output without triggering redraws of the active window.
+
+## Themes and command dividers
+
+[v0.3.6](https://github.com/jyungit/Rusth/releases/tag/v0.3.6) introduces a graphite “R” icon. Open Settings → Appearance (设置 → 外观) in the upper right to follow the system theme or choose Dark (charcoal and mint), Light (warm paper and sage) or Gray (based on Gruvbox Dark). New profiles default to Gray.
+
+The screenshots use **solid command dividers** (命令分隔线 → 实线). When the shell sends command markers, the right end of each divider shows the result and elapsed time. A green `✓` means the command exited with code 0. A red `✕` means a nonzero exit code. Hover over a marker on the right edge of the terminal to see the exact code.
+
+<details>
+<summary>View the Gray theme and solid divider settings</summary>
+
+![Rusth with Gray selected under Theme and Solid selected under Command dividers in the Appearance menu](docs/images/gray.png)
+
+</details>
+
+**Missing exit status?** Each connection defaults to Detect only (仅检测), which reads existing shell markers. For Bash 4.4 or later and Zsh, set Shell integration (Shell 集成) to Automatic (自动) when creating or editing the connection. Save and reconnect. Rusth adds markers for that session without changing your shell startup files. See [command dividers and shell integration](docs/usage.md#命令分隔线与-shell-集成).
 
 ## Get started
 
@@ -23,7 +38,7 @@ Choose a Windows x64 package under **Assets** on [GitHub Releases](https://githu
 | Download | How to run it |
 | --- | --- |
 | `Rusth-<version>-windows-x64-Setup.exe` | Install for the current user and launch Rusth from the Start menu. |
-| `Rusth-<version>-windows-x64.zip` | Extract the archive and run `rusth.exe`. Keep `rusth-mcp.exe` beside it if included. |
+| `Rusth-<version>-windows-x64.zip` | Extract the archive and run `rusth.exe`. Keep `rusth-mcp.exe` beside it. |
 
 Windows builds are unsigned. Run this command in PowerShell from your download folder and compare the hash of your file with `SHA256SUMS.txt` from the same release.
 
@@ -44,7 +59,7 @@ Press `Ctrl+Tab` to switch sessions and `Ctrl+B` to toggle the sidebar. When Vim
 
 ## Give an agent terminal access (optional)
 
-Rusth v0.3.1 introduces a local MCP server, disabled by default. Rusth handles SSH login, so you can keep passwords and private keys out of the agent conversation. If your release predates v0.3.1, you can [build from source](#build-on-windows) to try it.
+The local MCP server is disabled by default. Rusth handles SSH login, so you can keep passwords and private keys out of the agent conversation.
 
 1. Click the MCP icon beside the connection search box and check 启用 MCP 服务器. Open the setup guide (配置指南) to configure `rusth-mcp.exe` as a local stdio server in your client.
 2. Ask your agent to “Connect to WSL Ubuntu through Rusth, show the working directory, then release access.” Replace `WSL Ubuntu` with a saved connection name or part of a host address. You can also right-click a host card and select Agent 控制.

@@ -10,11 +10,26 @@
   <a href="README.en.md">English</a>
 </p>
 
-在终端里 `cd` 到项目目录，右侧的 SFTP 文件列表就能跟着切换。运行脚本生成报表后，在文件列表中按 `F5` 刷新，选中 CSV 和 JSON 文件一起下载。下次要生成同样的报表，切到「命令」页就能复用上次的命令。
+在终端里 `cd` 到项目目录，右侧的 SFTP 文件列表就能跟着切换。运行脚本后，在命令下方查看执行结果和耗时，再到文件列表中按 `F5` 刷新，选中生成的 CSV 和 JSON 文件一起下载。
 
-![Rusth 深色主题，左侧 Bash 在 WSL Ubuntu 上生成访问日志报表，右侧 SFTP 文件列表已选中 report.csv 和 report.json](docs/images/bash.png)
+![Rusth 深色主题，Bash 显示报表脚本的执行结果和耗时，SFTP 侧栏已选中 report.csv 和 report.json](docs/images/bash.png)
 
 Rusth 使用 Rust 和 GPUI 构建，通过 GPU 渲染终端。查看持续刷新的日志时，终端会将多条输出合并到一次重绘中。后台标签页继续接收输出，不会因此反复重绘当前窗口。
+
+## 主题与命令分隔线
+
+[v0.3.6](https://github.com/jyungit/Rusth/releases/tag/v0.3.6) 换用了石墨色「R」图标。在右上角的「设置 → 外观」中，可以让主题跟随系统，也可以选择深色（炭黑和薄荷绿）、浅色（暖纸色和鼠尾草绿）或灰色（基于 Gruvbox Dark）。新配置默认使用灰色主题。
+
+要使用截图中的**实线**，打开「设置 → 外观 → 命令分隔线」，选择「实线」。当 Shell 提供命令标记时，分隔线右端会显示执行结果和耗时。绿色 `✓` 表示退出码为 0，红色 `✕` 表示退出码非 0。把鼠标移到终端右侧的命令标记上，可以查看具体退出码。
+
+<details>
+<summary>查看灰色主题和实线分隔线设置</summary>
+
+![Rusth 灰色主题，外观设置中的「主题」选中「灰色」，「命令分隔线」选中「实线」](docs/images/gray.png)
+
+</details>
+
+**看不到执行结果？** 每个连接的「Shell 集成」默认为「仅检测」，只识别已有的命令标记。使用 Bash 4.4 及以上版本或 Zsh 时，可在「新建连接」或「编辑连接」中选择「自动」，保存后重新连接。Rusth 会为当前会话临时添加标记，不修改 Shell 启动文件。详见[命令分隔线与 Shell 集成](docs/usage.md#命令分隔线与-shell-集成)。
 
 ## 安装
 
@@ -23,7 +38,7 @@ Rusth 使用 Rust 和 GPUI 构建，通过 GPU 渲染终端。查看持续刷新
 | 下载文件 | 使用方式 |
 | --- | --- |
 | `Rusth-<版本>-windows-x64-Setup.exe` | 安装到当前用户，从开始菜单启动 |
-| `Rusth-<版本>-windows-x64.zip` | 解压后运行 `rusth.exe`。如包含 `rusth-mcp.exe`，请将两个程序保留在同一目录 |
+| `Rusth-<版本>-windows-x64.zip` | 解压后运行 `rusth.exe`。请将 `rusth-mcp.exe` 保留在同一目录 |
 
 Windows 构建未做代码签名。在下载目录打开 PowerShell，运行以下命令，将所选文件的哈希值与同一版本的 `SHA256SUMS.txt` 核对。
 
@@ -44,7 +59,7 @@ Get-FileHash -Path .\Rusth-*-windows-x64* -Algorithm SHA256
 
 ## 让 Agent 操作终端（可选）
 
-从 **v0.3.1** 开始，Rusth 提供默认关闭的本地 MCP 服务器。SSH 登录由 Rusth 完成，无需把密码或私钥发给 Agent。使用早期版本时，可[从源码构建](#从源码构建)体验此功能。
+Rusth 的本地 MCP 服务器默认关闭。SSH 登录由 Rusth 完成，无需把密码或私钥发给 Agent。
 
 1. 点击连接库搜索框左侧的 MCP 图标，勾选「启用 MCP 服务器」。打开「配置指南」，按提示在客户端中配置 `rusth-mcp.exe`。
 2. 告诉 Agent「通过 Rusth 连接 WSL Ubuntu，查看当前目录，完成后释放授权」。把 `WSL Ubuntu` 换成已保存的连接名称或部分主机地址。也可以右键主机卡片，选择「Agent 控制」。
