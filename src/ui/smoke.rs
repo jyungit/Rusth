@@ -220,24 +220,29 @@ fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         let scale = image.width() as f32 / f32::from(w.viewport_size().width);
         let pixel = |n: f32| (n * scale).round() as u32;
         let bar = image.get_pixel(0, pixel(21.));
-        // Both states have a transparent button. Only the open glyph fills its right pane.
+        // Both states keep the same outline. Only the collapsed icon has a left chevron.
         assert_eq!(image.get_pixel(pixel(x), pixel(11.)), bar);
-        let ink = (pixel(x - 9.)..pixel(x + 9.))
-            .filter(|&x| image.get_pixel(x, pixel(21.)) != bar)
-            .count();
-        (a.current().unwrap().term.rect.size.width, ink)
+        let ink = |range: Range<u32>| {
+            range
+                .filter(|&x| image.get_pixel(x, pixel(21.)) != bar)
+                .count()
+        };
+        let left = ink(pixel(x - 9.)..pixel(x));
+        let right = ink(pixel(x)..pixel(x + 9.));
+        (a.current().unwrap().term.rect.size.width, left, right)
     };
     click(w, c, x, 21., MouseButton::Left, 1);
-    let (wide, outline) = snapshot(false, w, c);
+    let (wide, chevron, right) = snapshot(false, w, c);
     w.dispatch_keystroke(Keystroke::parse("ctrl-tab").unwrap(), c);
     assert_eq!(view.read(c).active, second);
-    assert_eq!(snapshot(false, w, c), (wide, outline));
+    assert_eq!(snapshot(false, w, c), (wide, chevron, right));
     w.dispatch_keystroke(Keystroke::parse("ctrl-b").unwrap(), c);
-    let (narrow, filled) = snapshot(true, w, c);
-    assert!(wide > narrow && filled > outline);
+    let (narrow, outline, open_right) = snapshot(true, w, c);
+    assert!(wide > narrow && chevron > outline);
+    assert_eq!(right, open_right);
     w.dispatch_keystroke(Keystroke::parse("ctrl-shift-tab").unwrap(), c);
     assert_eq!(view.read(c).active, first);
-    assert_eq!(snapshot(true, w, c), (narrow, filled));
+    assert_eq!(snapshot(true, w, c), (narrow, outline, right));
 }
 
 fn check_context_menus(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {

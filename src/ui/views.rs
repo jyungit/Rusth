@@ -259,10 +259,10 @@ impl Rusth {
             )
             .when_some(self.current().filter(|t| t.agent.is_none()), |bar, t| {
                 let (hint, icon) = match (self.prefs.sidebar, t.term.alt()) {
-                    (true, false) => ("收起侧栏 · Ctrl+B", "panel-right-filled"),
-                    (false, false) => ("展开侧栏 · Ctrl+B", "panel-right"),
-                    (true, true) => ("收起侧栏 · Ctrl+Shift+B", "panel-right-filled"),
-                    (false, true) => ("展开侧栏 · Ctrl+Shift+B", "panel-right"),
+                    (true, false) => ("收起侧栏 · Ctrl+B", "panel-right"),
+                    (false, false) => ("展开侧栏 · Ctrl+B", "panel-right-open"),
+                    (true, true) => ("收起侧栏 · Ctrl+Shift+B", "panel-right"),
+                    (false, true) => ("展开侧栏 · Ctrl+Shift+B", "panel-right-open"),
                 };
                 bar.child(
                     self.ib(cx, hint, icon, false, Self::toggle_side)
