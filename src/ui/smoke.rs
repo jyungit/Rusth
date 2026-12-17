@@ -185,6 +185,61 @@ fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
     });
 }
 
+fn check_tab_hover(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
+    // The second session is active. Hover the first, between the fixed and scrolling dividers.
+    let tabs = &view.read(c).tab_scroll;
+    let tab = tabs.bounds_for_item(0).unwrap() + tabs.offset();
+    w.simulate_mouse_move(tab.center(), c);
+    w.draw(c).clear(c);
+    let image = w.render_to_image().unwrap();
+    let scale = image.width() as f32 / f32::from(w.viewport_size().width);
+    let pixel = |x: Pixels| (f32::from(x) * scale).round() as u32;
+    let (left, right, y) = (pixel(tab.left()), pixel(tab.right()), pixel(tab.center().y));
+    let background = |x: &u32| image.get_pixel(*x, y) == image.get_pixel(0, y);
+    let before = (0..left).rev().take_while(background).count()
+        + (left..right).take_while(background).count();
+    let after = (right..image.width()).take_while(background).count()
+        + (left..right).rev().take_while(background).count();
+    assert!(
+        before > 0 && before.abs_diff(after) <= 1,
+        "Unequal tab hover margins: {before} vs {after}"
+    );
+}
+
+fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    let first = view.read(c).sessions[0].id;
+    let second = view.read(c).sessions[1].id;
+    let x = f32::from(w.viewport_size().width) - 165.;
+    let snapshot = |open: bool, w: &mut Window, c: &mut App| {
+        w.simulate_mouse_move(point(px(460.), px(300.)), c);
+        w.draw(c).clear(c);
+        let a = view.read(c);
+        assert_eq!(a.prefs.sidebar, open);
+        assert_eq!(Prefs::load(root).unwrap().sidebar, open);
+        let image = w.render_to_image().unwrap();
+        let scale = image.width() as f32 / f32::from(w.viewport_size().width);
+        let pixel = |n: f32| (n * scale).round() as u32;
+        let bar = image.get_pixel(0, pixel(21.));
+        // Both states have a transparent button. Only the open glyph fills its right pane.
+        assert_eq!(image.get_pixel(pixel(x), pixel(11.)), bar);
+        let ink = (pixel(x - 9.)..pixel(x + 9.))
+            .filter(|&x| image.get_pixel(x, pixel(21.)) != bar)
+            .count();
+        (a.current().unwrap().term.rect.size.width, ink)
+    };
+    click(w, c, x, 21., MouseButton::Left, 1);
+    let (wide, outline) = snapshot(false, w, c);
+    w.dispatch_keystroke(Keystroke::parse("ctrl-tab").unwrap(), c);
+    assert_eq!(view.read(c).active, second);
+    assert_eq!(snapshot(false, w, c), (wide, outline));
+    w.dispatch_keystroke(Keystroke::parse("ctrl-b").unwrap(), c);
+    let (narrow, filled) = snapshot(true, w, c);
+    assert!(wide > narrow && filled > outline);
+    w.dispatch_keystroke(Keystroke::parse("ctrl-shift-tab").unwrap(), c);
+    assert_eq!(view.read(c).active, first);
+    assert_eq!(snapshot(true, w, c), (narrow, filled));
+}
+
 fn check_context_menus(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
     click(w, c, 910., 510., MouseButton::Left, 1);
     for (x, y, index) in [(755., 219., 2), (890., 163., 0)] {
@@ -361,6 +416,8 @@ impl Rusth {
                         w.dispatch_keystroke(Keystroke::parse("ctrl-f").unwrap(), c);
                     }
                     if step == 15 { click(w, c, width / 2. + ((width - 60.).min(1180.) / 2.) - 18., 90., MouseButton::Left, 1); }
+                    if step == 38 { check_tab_hover(&weak.upgrade().unwrap(), w, c); }
+                    if step == 39 { check_sidebar(&weak.upgrade().unwrap(), w, c, &path); }
                     if step == 41 { check_path_dropdown(&weak.upgrade().unwrap(), w, c, &path); }
                     if step == 57 {
                         let view = weak.upgrade().unwrap();

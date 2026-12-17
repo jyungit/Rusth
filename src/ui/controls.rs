@@ -108,7 +108,11 @@ impl Rusth {
             .justify_center()
             .flex_shrink_0()
             .when(active, |b| b.bg(rgb(p.soft)))
-            .hover(move |s| s.bg(rgb(if id == "关闭窗口" { p.bad } else { p.hover })))
+            .hover(move |s| match id {
+                "关闭窗口" => s.bg(rgb(p.bad)),
+                "关闭标签页" => s.bg(Hsla::from(rgb(p.bar_text)).opacity(0.13)),
+                _ => s.bg(rgb(p.hover)),
+            })
             .child(ico(svg, 15., if active { p.accent } else { p.dim }))
             .tooltip(move |_, c| c.new(|_| Hint(id.into(), p)).into())
     }
