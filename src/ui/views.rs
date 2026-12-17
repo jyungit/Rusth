@@ -3,6 +3,7 @@ use super::*;
 
 // 30 px tabs, 6 px above and below, plus the bottom border.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 43.;
+pub(super) const LOGO_SIZE: f32 = 22.;
 
 impl Rusth {
     pub(super) fn copy(&mut self, s: String, cx: &mut Context<Self>) {
@@ -169,13 +170,10 @@ impl Rusth {
             .border_color(rgb(p.line))
             .bg(rgb(p.bar))
             .child(
-                row()
-                    .w(px(22.))
+                img(self.logo.clone())
+                    .w(px(LOGO_SIZE))
                     .h(item_height(10.))
-                    .rounded(px(6.))
-                    .justify_center()
-                    .bg(rgb(p.logo_bg))
-                    .child(ico("terminal", 16., p.logo_fg)),
+                    .flex_shrink_0(),
             )
             .child(
                 label("Rusth", 14., p.text)
