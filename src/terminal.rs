@@ -1201,6 +1201,16 @@ mod tests {
         assert!(t.selection().unwrap().contains("中ab"));
     }
     #[test]
+    fn light_terminal_colors() {
+        assert_eq!(palette(NamedColor::Background as usize, LIGHT), 0xe5e4dc);
+        assert_eq!(palette(NamedColor::Foreground as usize, LIGHT), 0x333c38);
+        assert_eq!(palette(NamedColor::Cursor as usize, LIGHT), 0x225f52);
+        let dim = |color| foreground(color, Flags::DIM, LIGHT);
+        assert_eq!(dim(Color::Named(NamedColor::Foreground)), (0x5b655f, 1.));
+        assert_eq!(dim(Color::Indexed(4)), (0x4e6780, 1.));
+        assert_eq!(dim(Color::Indexed(12)), (0x365c80, 1.));
+    }
+    #[test]
     fn ayu_dark_terminal_colors() {
         assert_eq!(palette(NamedColor::Foreground as usize, DARK), 0xc9cec6);
         assert_eq!(palette(NamedColor::Background as usize, DARK), 0x171818);

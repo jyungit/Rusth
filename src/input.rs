@@ -15,16 +15,9 @@ use unicode_segmentation::*;
 pub struct InputColors {
     pub cursor: u32,
     pub selection: u32,
-    pub placeholder: Option<u32>,
+    pub placeholder: u32,
 }
 impl gpui::Global for InputColors {}
-impl InputColors {
-    pub const DEFAULT: Self = Self {
-        cursor: 0x26b790,
-        selection: 0x3ed2a455,
-        placeholder: None,
-    };
-}
 
 actions!(
     text_input,
@@ -536,10 +529,7 @@ impl Element for TextElement {
         let colors = cx.global::<InputColors>();
 
         let (display_text, text_color) = if content.is_empty() {
-            let placeholder = colors
-                .placeholder
-                .map_or_else(|| style.color.opacity(0.52), |color| rgb(color).into());
-            (input.placeholder.clone(), placeholder)
+            (input.placeholder.clone(), rgb(colors.placeholder).into())
         } else {
             (content, style.color)
         };
