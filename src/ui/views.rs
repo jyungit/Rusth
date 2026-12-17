@@ -3,7 +3,31 @@ use super::*;
 
 // 30 px tabs, 6 px above and below, plus the bottom border.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 43.;
-pub(super) const LOGO_SIZE: f32 = 22.;
+
+fn wordmark(p: Palette) -> impl IntoElement {
+    // The two strokes from assets/rusth.svg share a tight viewBox. GPUI tints each SVG separately.
+    const R: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="90 94 324 324">
+        <path d="M121 132H295A66 66 0 0 1 295 264H266L382 380" fill="none" stroke="black" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>"#;
+    const PROMPT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="90 94 324 324">
+        <path d="M121 232 195 306 121 380" fill="none" stroke="black" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>"#;
+    let stroke = |data: &[u8], color| svg().data(data).size_full().text_color(rgb(color));
+    row()
+        .id("wordmark")
+        .role(Role::Image)
+        .aria_label("Rusth")
+        .flex_shrink_0()
+        .gap(px(1.))
+        .child(
+            div()
+                .relative()
+                .size(px(15.))
+                .child(stroke(R, p.text))
+                .child(stroke(PROMPT, p.logo_prompt).absolute().inset_0()),
+        )
+        .child(label("usth", 18., p.text).font_weight(FontWeight::BOLD))
+}
 
 impl Rusth {
     pub(super) fn copy(&mut self, s: String, cx: &mut Context<Self>) {
@@ -169,17 +193,7 @@ impl Rusth {
             .border_b_1()
             .border_color(rgb(p.line))
             .bg(rgb(p.bar))
-            .child(
-                img(self.logo.clone())
-                    .w(px(LOGO_SIZE))
-                    .h(item_height(10.))
-                    .flex_shrink_0(),
-            )
-            .child(
-                label("Rusth", 14., p.text)
-                    .font_weight(FontWeight::BOLD)
-                    .ml(px(3.)),
-            )
+            .child(wordmark(p))
             .child(divider())
             .child(
                 action(cx, "vault", |a, w, c| a.select(0, w, c))

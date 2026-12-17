@@ -222,7 +222,6 @@ pub struct Rusth {
     tx: Sender<Msg>,
     prefs: Prefs,
     p: Palette,
-    logo: Arc<RenderImage>,
     focus: FocusHandle,
     file_focus: FocusHandle,
     tab_scroll: ScrollHandle,
@@ -359,13 +358,6 @@ impl Rusth {
             state,
             tx,
             p: theme::resolve(prefs.theme, w.appearance()),
-            logo: cx
-                .svg_renderer()
-                .render_single_frame(
-                    include_bytes!("../assets/rusth.svg"),
-                    views::LOGO_SIZE / 512.,
-                )
-                .expect("invalid embedded Rusth logo"),
             prefs,
             focus,
             file_focus: cx.focus_handle(),
