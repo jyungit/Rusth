@@ -586,13 +586,20 @@ impl Rusth {
                     .child(footer),
             )
     }
-    fn status(&self) -> Div {
+    fn status(&self, w: &Window) -> Div {
         let p = self.p;
+        let separator = || {
+            div()
+                .w(px(1. / w.scale_factor()))
+                .h(w.pixel_snap(px(12.)))
+                .flex_shrink_0()
+                .bg(Hsla::from(rgb(p.edge)).opacity(0.7))
+        };
         let mut bar = row()
             .h(px(26.))
             .flex_shrink_0()
-            .px(px(13.))
-            .gap(px(9.))
+            .px(w.pixel_snap(px(12.)))
+            .gap(w.pixel_snap(px(10.)))
             .bg(rgb(p.bar))
             .border_t_1()
             .border_color(rgb(p.line))
@@ -624,7 +631,6 @@ impl Rusth {
                         div()
                             .id("ssh-latency")
                             .font_family("Consolas")
-                            .w(px(43.))
                             .flex_shrink_0()
                             .child(text)
                             .tooltip(move |_, c| {
@@ -633,11 +639,13 @@ impl Rusth {
                             }),
                     )
                 })
+                .child(separator())
                 .child(if t.agent.is_some() {
-                    "│ SSH / PTY │"
+                    "SSH / PTY"
                 } else {
-                    "│ SSH / PTY + SFTP │"
+                    "SSH / PTY + SFTP"
                 })
+                .child(separator())
                 .child(
                     label(t.host(), 11., p.dim)
                         .font_family("Consolas")
@@ -645,7 +653,9 @@ impl Rusth {
                         .max_w(px(300.))
                         .truncate(),
                 )
-                .child(label(t.cwd.clone(), 11., p.dim).min_w_0().truncate());
+                .when(!t.cwd.is_empty(), |bar| {
+                    bar.child(label(t.cwd.clone(), 11., p.dim).min_w_0().truncate())
+                });
             if !self.prefs.sidebar {
                 if let Some(job) = &t.job {
                     bar = bar.child(
@@ -661,10 +671,13 @@ impl Rusth {
             bar = bar
                 .child(dot(p.accent))
                 .child("连接库已就绪")
-                .child("│ 本地连接库")
+                .child(separator())
+                .child("本地连接库")
         }
         bar.child(spacer())
-            .child(concat!("UTF-8   │   Rusth v", env!("CARGO_PKG_VERSION")))
+            .child("UTF-8")
+            .child(separator())
+            .child(concat!("Rusth v", env!("CARGO_PKG_VERSION")))
     }
     fn release(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.side_drag {
@@ -912,7 +925,7 @@ impl Render for Rusth {
                     .overflow_hidden()
                     .child(main),
             )
-            .child(self.status());
+            .child(self.status(w));
         let inline = matches!(&self.modal, Some(Modal::Name(tab, Some(path))) if self.prefs.sidebar && !self.prefs.commands && self.active == *tab && self.current().is_some_and(|t| t.files.iter().any(|e| &e.path == path)));
         let modal_open = self.modal.is_some() && !inline;
         let connection = self
