@@ -369,6 +369,8 @@ fn check_connection_overlays(
         a.prefs.sidebar = false;
         let err = "连接超时，服务器未响应。\n".repeat(12);
         a.receive(Msg::Failed(a.active, err), w, c);
+        a.receive(Msg::Latency(a.active, Some(42)), w, c);
+        assert_eq!(a.current().unwrap().latency_ms, None);
         a.error("传输中断，文件未保存。\n".repeat(10));
         c.notify();
     });
@@ -469,6 +471,7 @@ impl Rusth {
                             10 => {
                                 let t = a.current().unwrap();
                                 assert!(t.term.online && t.files.iter().any(|e|e.name=="welcome.txt"));
+                                assert!(t.latency_ms.is_some());
                                 assert_eq!(t.term.markers.len(), 4);
                                 assert_eq!(a.prefs.history.iter().map(|v|v.command.as_str()).collect::<Vec<_>>(), ["date", "whoami", "ls", "pwd"]);
                                 assert!(t.term.selection().is_none());
@@ -499,6 +502,9 @@ impl Rusth {
                                 a.select(id,w,c);
                             }
                             16 => {
+                                // Simulate a timeout. A later probe must repopulate the reading.
+                                a.receive(Msg::Latency(a.active, None), w, c);
+                                assert_eq!(a.current().unwrap().latency_ms, None);
                                 let entry = a.current().unwrap().files.iter().find(|e|e.name=="welcome.txt").unwrap().clone();
                                 a.inspect(a.active, entry.clone(), false);
                                 assert!(a.current().unwrap().inspecting.is_some());
@@ -564,6 +570,7 @@ impl Rusth {
                             38 => {
                                 assert_eq!(a.sessions.len(),2);
                                 assert!(a.sessions.iter().all(|t|t.term.online && t.files.iter().any(|e|e.name=="welcome.txt")));
+                                assert!(a.sessions.iter().all(|t| t.latency_ms.is_some()));
                                 assert!(a.current().unwrap().term.markers.is_empty());
                                 a.select(a.sessions[0].id,w,c);
                                 assert_eq!(a.current().unwrap().term.markers.len(),4);

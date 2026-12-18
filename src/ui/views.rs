@@ -4,6 +4,16 @@ use super::*;
 // 42 px of title bar content plus the bottom border.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 43.;
 
+fn latency_label(ms: Option<u64>, p: Palette) -> (String, u32) {
+    match ms {
+        None => ("-- ms".into(), p.dim),
+        Some(0) => ("<1 ms".into(), p.ansi[2]),
+        Some(ms @ 1..=99) => (format!("{ms} ms"), p.ansi[2]),
+        Some(ms @ 100..=200) => (format!("{ms} ms"), p.warn),
+        Some(ms) => (format!("{ms} ms"), p.bad),
+    }
+}
+
 fn wordmark(p: Palette) -> impl IntoElement {
     // The two strokes from assets/rusth.svg share a tight viewBox. GPUI tints each SVG separately.
     const R: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="90 94 324 324">
@@ -589,24 +599,40 @@ impl Rusth {
             .text_color(rgb(p.bar_text))
             .text_size(px(11.));
         if let Some(t) = self.current() {
-            let (state, color) = if t
+            let (state, color, latency) = if t
                 .agent
                 .as_ref()
                 .is_some_and(|a| a.control == crate::agent::Control::Stopped)
             {
-                ("已停止", p.dim)
+                ("已停止", p.dim, None)
             } else if t.term.online {
-                ("已连接", p.accent)
+                let ms = self.get(t.ssh_id()).and_then(|s| s.latency_ms);
+                let (text, dot_color) = latency_label(ms, p);
+                ("已连接", dot_color, Some(text))
             } else if t.failed.is_some() {
-                ("已断开", p.bad)
+                ("已断开", p.bad, None)
             } else if t.reconnecting {
-                ("正在重连", p.warn)
+                ("正在重连", p.warn, None)
             } else {
-                ("连接中", p.info)
+                ("连接中", p.info, None)
             };
             bar = bar
                 .child(dot(color))
                 .child(state)
+                .when_some(latency, |bar, text| {
+                    bar.child(
+                        div()
+                            .id("ssh-latency")
+                            .font_family("Consolas")
+                            .w(px(43.))
+                            .flex_shrink_0()
+                            .child(text)
+                            .tooltip(move |_, c| {
+                                c.new(|_| Hint("SSH 往返延迟，每 5 秒测量一次".into(), p))
+                                    .into()
+                            }),
+                    )
+                })
                 .child(if t.agent.is_some() {
                     "│ SSH / PTY │"
                 } else {
@@ -1040,5 +1066,25 @@ impl EntityInputHandler for Rusth {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         Some(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{latency_label, theme};
+
+    #[test]
+    fn latency_label_handles_thresholds_and_missing_samples() {
+        let p = theme::DARK;
+        for (ms, text, color) in [
+            (None, "-- ms", p.dim),
+            (Some(0), "<1 ms", p.ansi[2]),
+            (Some(99), "99 ms", p.ansi[2]),
+            (Some(100), "100 ms", p.warn),
+            (Some(200), "200 ms", p.warn),
+            (Some(201), "201 ms", p.bad),
+        ] {
+            assert_eq!(latency_label(ms, p), (text.to_owned(), color));
+        }
     }
 }

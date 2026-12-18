@@ -49,6 +49,7 @@ struct Session {
     c: ConnectionInfo,
     secret: Option<String>,
     term: Terminal,
+    latency_ms: Option<u64>,
     stage: usize,
     since: Instant,
     reconnecting: bool,
@@ -78,6 +79,9 @@ struct Session {
     scroll: UniformListScrollHandle,
 }
 impl Session {
+    fn ssh_id(&self) -> Id {
+        self.agent.as_ref().map_or(self.id, |a| a.parent)
+    }
     fn host(&self) -> String {
         format!("{}@{}:{}", self.c.username, self.c.host, self.c.port)
     }
@@ -134,6 +138,7 @@ impl Session {
             c,
             secret,
             term: Terminal::new(),
+            latency_ms: None,
             stage: 0,
             since: Instant::now(),
             reconnecting: false,
@@ -310,6 +315,11 @@ impl Rusth {
                                                         a.locked() && a.output.running
                                                     }))
                                         })
+                                }
+                                Msg::Latency(id, ms) => {
+                                    this.current()
+                                        .is_some_and(|t| t.term.online && t.ssh_id() == *id)
+                                        && this.get(*id).is_some_and(|t| t.latency_ms != *ms)
                                 }
                                 Msg::Progress(id, _, _) => this.active == *id,
                                 Msg::Edits(id, edits) => {

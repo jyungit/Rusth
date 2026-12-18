@@ -847,6 +847,7 @@ impl Rusth {
                     }
                     t.term.writer = None;
                     t.term.online = false;
+                    t.latency_ms = None;
                     t.seq += 1;
                     t.listing = None;
                     t.inspecting = None;
@@ -856,6 +857,11 @@ impl Rusth {
                     t.open_agent_on_connect = None;
                     t.failed = Some(err);
                     t.pending = None;
+                }
+            }
+            Msg::Latency(id, ms) => {
+                if let Some(t) = self.tab(id).filter(|t| t.term.online) {
+                    t.latency_ms = ms;
                 }
             }
             Msg::Connected(id, input) => {

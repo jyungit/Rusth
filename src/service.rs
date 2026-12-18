@@ -13,6 +13,7 @@ use std::result::Result;
 use std::{
     path::PathBuf,
     sync::{atomic::Ordering, Arc},
+    time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, Mutex};
 
@@ -43,6 +44,7 @@ pub enum Msg {
     Agent(uuid::Uuid, uuid::Uuid, crate::agent::Event),
     Ssh(Id, SessionEvent),
     Connected(Id, mpsc::UnboundedSender<Input>),
+    Latency(Id, Option<u64>),
     Trust(Id, HostKeyInfo, bool),
     Failed(Id, String),
     Saved(SaveResult),
@@ -128,6 +130,27 @@ pub fn spec(c: &ConnectionInfo, secret: Option<String>) -> ConnectionInput {
         shell_integration: c.shell_integration,
     }
 }
+async fn monitor_latency(id: Id, ssh: &SshSession, tx: &Sender<Msg>) {
+    let mut ticks = tokio::time::interval(Duration::from_secs(5));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticks.tick().await;
+        let start = Instant::now();
+        let ping = ssh.handle.send_ping();
+        tokio::pin!(ping);
+        let result = tokio::time::timeout(Duration::from_secs(3), &mut ping).await;
+        let ms = (matches!(result, Ok(Ok(()))) && !ssh.handle.is_closed())
+            .then(|| start.elapsed().as_millis() as u64);
+        if tx.try_send(Msg::Latency(id, ms)).is_err() {
+            return;
+        }
+        // russh queues global replies in order. Never accumulate unanswered probes.
+        if result.is_err() {
+            let _ = ping.await;
+        }
+    }
+}
+
 impl AppState {
     pub async fn open(dir: PathBuf, edits: PathBuf) -> anyhow::Result<Self> {
         let vault = Vault::open(dir.join("connections.json")).await?;
@@ -211,18 +234,22 @@ impl AppState {
                 return Ok(());
             }
             // A single writer preserves ordering of keystrokes, terminal replies and resizes.
-            while let Some(event) = rx.recv().await {
-                let res = match event {
-                    Input::Bytes(bytes) => ssh.write(bytes).await,
-                    Input::Size(x, y) => ssh.resize(x, y).await,
-                };
-                if let Err(e) = res {
-                    self.disconnect(id).await;
-                    return Err(e);
+            let writer = async {
+                while let Some(event) = rx.recv().await {
+                    match event {
+                        Input::Bytes(bytes) => ssh.write(bytes).await?,
+                        Input::Size(x, y) => ssh.resize(x, y).await?,
+                    }
                 }
-            }
+                Ok::<_, CoreError>(())
+            };
+            // Drop the monitor (including any pending ping) when the writer stops.
+            let result = tokio::select! {
+                result = writer => result,
+                _ = monitor_latency(id, &ssh, &tx) => Ok(()),
+            };
             self.disconnect(id).await;
-            Ok::<_, CoreError>(())
+            result
         }
         .await;
         if let Err(err) = result {
