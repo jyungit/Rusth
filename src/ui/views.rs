@@ -98,59 +98,54 @@ impl Rusth {
         let item_height = |inset| content_height - w.pixel_snap(px(inset)) * 2.;
         let button_height = item_height(7.);
         let tab_inset = w.pixel_snap(px(6.));
-        let tab_gap = w.pixel_snap(px(5.));
-        let divider_width = w.pixel_snap(px(1.));
+        let half_gap = w.pixel_snap(px(1.5));
         let tab = |key: ElementId, id: Id| {
+            let active = self.active == id;
+            // Keep the whole tab clickable, including the space around the rounded background.
+            let surface = div()
+                .absolute()
+                .top(tab_inset)
+                .bottom(tab_inset)
+                .left(half_gap)
+                .right(half_gap)
+                .rounded(px(6.));
+            let surface = if active {
+                surface
+                    .bg(rgb(p.tab_bg))
+                    .flex()
+                    .justify_center()
+                    .items_end()
+                    .child(
+                        div()
+                            .w(px(24.))
+                            .h(w.pixel_snap(px(2.)))
+                            .rounded_full()
+                            .bg(rgb(p.tab_accent)),
+                    )
+            } else {
+                surface.group_hover("title-tab", move |s| s.bg(rgb(p.tab_hover)))
+            };
             action(cx, key, move |a, w, c| a.select(id, w, c))
                 .group("title-tab")
                 .relative()
                 .h(content_height)
-                .px(px(9.))
+                .px(px(9.) + half_gap)
                 .gap(px(7.))
                 .flex_shrink_0()
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .when_else(
-                    self.active == id,
-                    |v| {
-                        v.text_color(rgb(p.tab_accent)).child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left(px(9.))
-                                .right(px(9.))
-                                .h(w.pixel_snap(px(2.5)))
-                                .rounded_t(px(2.))
-                                .bg(rgb(p.tab_accent)),
-                        )
-                    },
-                    |v| {
-                        v.text_color(rgb(p.dim))
-                            .hover(move |s| s.text_color(rgb(p.text)))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(tab_inset)
-                                    .bottom(tab_inset)
-                                    .left(px(2.))
-                                    .right(px(2.))
-                                    .rounded(px(8.))
-                                    .group_hover("title-tab", move |s| s.bg(rgb(p.hover))),
-                            )
-                    },
-                )
+                .text_color(rgb(if active { p.text } else { p.dim }))
+                .hover(move |s| s.text_color(rgb(p.text)))
+                .child(surface)
         };
         let mut tabs = row()
             .id("tabs")
             .track_scroll(&self.tab_scroll)
             .min_w_0()
             .max_w((w.viewport_size().width - px(435.)).max(px(120.)))
-            .overflow_x_scroll()
-            // Center the divider in the gap without adding scroll items between sessions.
-            .gap(tab_gap * 2. + divider_width);
+            .overflow_x_scroll();
         for (index, s) in self.sessions.iter().enumerate() {
             let id = s.id;
-            let active = id == self.active;
             let n = self.sessions[..index]
                 .iter()
                 .filter(|v| v.c.id == s.c.id && v.agent.is_none())
@@ -196,58 +191,48 @@ impl Rusth {
                         MouseButton::Middle,
                         cx.listener(move |a, _, w, c| a.request_close(id, w, c)),
                     )
-                    .when(index > 0, |v| {
-                        v.child(
-                            div()
-                                .absolute()
-                                .left(-(tab_gap + divider_width))
-                                .w(divider_width)
-                                .h(px(15.))
-                                .bg(Hsla::from(rgb(p.bar_text)).opacity(0.18)),
-                        )
-                    })
                     .child(dot(status))
                     .child(div().max_w(px(180.)).truncate().child(name))
                     .child(
                         self.ib(cx, "关闭标签页", "x", false, move |a, w, c| {
                             a.request_close(id, w, c)
                         })
-                        .size(px(18.))
-                        .when(!active, |v| {
-                            v.opacity(0.).group_hover("title-tab", |s| s.opacity(1.))
-                        }),
+                        .size(px(18.)),
                     ),
             )
         }
-        let divider = || {
-            div()
-                .h(item_height(12.))
-                .w(divider_width)
-                .bg(rgb(p.line))
-                .flex_shrink_0()
-        };
+        let vault = tab("vault".into(), 0)
+            .child(ico("layout-grid", 14., p.dim).when_else(
+                self.active == 0,
+                |icon| icon.text_color(rgb(p.tab_accent)),
+                |icon| icon.group_hover("title-tab", move |s| s.text_color(rgb(p.text))),
+            ))
+            .child("连接库");
         row()
             .h(px(TITLE_BAR_HEIGHT))
             .flex_shrink_0()
             .pl(px(12.))
             .pr(px(6.))
-            .gap(tab_gap)
+            .gap(w.pixel_snap(px(5.)))
             .border_b_1()
             .border_color(rgb(p.line))
             .bg(rgb(p.bar))
             .child(wordmark(p))
-            .child(divider().ml(px(5.)))
             .child(
-                tab("vault".into(), 0)
-                    .child(ico("layout-grid", 14., p.dim).when_else(
-                        self.active == 0,
-                        |icon| icon.text_color(rgb(p.tab_accent)),
-                        |icon| icon.group_hover("title-tab", move |s| s.text_color(rgb(p.text))),
-                    ))
-                    .child("连接库"),
+                div()
+                    .h(item_height(12.))
+                    .w(w.pixel_snap(px(1.)))
+                    .bg(rgb(p.line))
+                    .ml(px(5.))
+                    .mr(px(5.) - half_gap)
+                    .flex_shrink_0(),
             )
-            .child(divider())
-            .when(!self.sessions.is_empty(), |bar| bar.child(tabs))
+            .child(
+                row()
+                    .min_w_0()
+                    .child(vault)
+                    .when(!self.sessions.is_empty(), |group| group.child(tabs)),
+            )
             .child(
                 self.menu_button(cx, "添加连接或会话", "plus", Popup::Add)
                     .h(button_height),
@@ -271,9 +256,9 @@ impl Rusth {
             })
             .child(
                 self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings)
-                    .h(button_height),
+                    .h(button_height)
+                    .mr(px(16.)),
             )
-            .child(divider().mx(px(5.)))
             .child(
                 self.ib(cx, "最小化", "minus", false, |_, w, _| {
                     w.minimize_window()

@@ -186,24 +186,33 @@ fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
 }
 
 fn check_tab_hover(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
-    // The second session is active. Hover the first, between the fixed and scrolling dividers.
+    // The first tab is hovered while the second retains its centered indicator.
     let tabs = &view.read(c).tab_scroll;
     let tab = tabs.bounds_for_item(0).unwrap() + tabs.offset();
+    let active = tabs.bounds_for_item(1).unwrap() + tabs.offset();
     w.simulate_mouse_move(tab.center(), c);
     w.draw(c).clear(c);
     let image = w.render_to_image().unwrap();
     let scale = image.width() as f32 / f32::from(w.viewport_size().width);
     let pixel = |x: Pixels| (f32::from(x) * scale).round() as u32;
     let (left, right, y) = (pixel(tab.left()), pixel(tab.right()), pixel(tab.center().y));
-    let background = |x: &u32| image.get_pixel(*x, y) == image.get_pixel(0, y);
-    let before = (0..left).rev().take_while(background).count()
-        + (left..right).take_while(background).count();
-    let after = (right..image.width()).take_while(background).count()
-        + (left..right).rev().take_while(background).count();
+    let hover = image.get_pixel(pixel(tab.left() + px(5.)), y);
+    assert_ne!(hover, image.get_pixel(0, y));
+    let outside = |x: &u32| image.get_pixel(*x, y) != hover;
+    let before = (left..right).take_while(outside).count();
+    let after = (left..right).rev().take_while(outside).count();
     assert!(
         before > 0 && before.abs_diff(after) <= 1,
         "Unequal tab hover margins: {before} vs {after}"
     );
+    let y = pixel(active.bottom() - px(7.));
+    let accent = view.read(c).p.tab_accent.to_be_bytes();
+    let mut line = (pixel(active.left())..pixel(active.right()))
+        .filter(|&x| image.get_pixel(x, y).0[..3] == accent[1..]);
+    let start = line.next().expect("missing active tab indicator");
+    let end = line.next_back().unwrap();
+    assert!((start + end + 1).abs_diff(pixel(active.center().x) * 2) <= 2);
+    assert!((end - start + 1).abs_diff(pixel(px(24.))) <= 3);
 }
 
 fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
