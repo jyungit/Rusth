@@ -23,7 +23,7 @@ fn tools() -> Value {
         let mut schema = json!({"type":"object","properties":{},"additionalProperties":false});
         if name == "rusth_request_access" {
             schema["properties"] = json!({
-                "connection":{"type":"string","minLength":1,"maxLength":128,"description":"All or part of a saved connection name, hostname or IP, e.g. 140. Case-insensitive. Never include credentials."},
+                "connection":{"type":"string","minLength":1,"maxLength":128,"description":"All or part of a saved connection name, hostname or IP address supplied by the user. Case-insensitive. Never include credentials."},
                 "purpose":{"type":"string","minLength":1,"maxLength":200,"description":"What you intend to do, in the user's language"}
             });
             schema["required"] = json!(["connection", "purpose"]);
