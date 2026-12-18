@@ -5313,7 +5313,7 @@ dependencies = [
 
 [[package]]
 name = "rusth"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -5341,7 +5341,7 @@ dependencies = [
 
 [[package]]
 name = "rusth-core"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "base64 0.22.1",
  "bytes",
