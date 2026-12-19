@@ -113,28 +113,22 @@ def check_agent(profile):
         job = call('upload_file',local_path=str(send/'payload.bin'),path=home+'/another.bin')
         assert job['state'] == 'uploading', job
         wait('transfer_status','uploaded',transfer_id=job['transfer_id'])
-        job = call('upload_file',local_path=str(receive/'copy.bin'),path=home+'/outside.bin')
-        assert job['state'] == 'pending_approval', job
-        assert not call('status')['can_release']
-        assert call('execute',command='echo blocked')['code'] == 'transfer_busy'
-        assert call('release')['code'] == 'transfer_busy'
-        assert call('cancel_transfer',transfer_id=job['transfer_id'])['cancel_requested']
-        wait('transfer_status','cancelled',transfer_id=job['transfer_id'])
-        wait('status','ready')
-        # A single approval for this task covers siblings only in this direction.
-        task = profile/'task'
-        task.mkdir()
-        (task/'one.txt').write_text('first', encoding='utf-8')
-        (task/'two.txt').write_text('second', encoding='utf-8')
-        time.sleep(.6)
-        (profile/'check-folder').touch()
-        job = call('upload_file',local_path=str(task/'one.txt'),path=home+'/one.txt')
-        assert job['state']=='pending_approval', job
+        # Automation can use the download location as an upload source and vice versa.
+        job = call('upload_file',local_path=str(receive/'copy.bin'),path=home+'/from-copy.bin')
+        assert job['state'] == 'uploading', job
         wait('transfer_status','uploaded',transfer_id=job['transfer_id'])
-        job = call('upload_file',local_path=str(task/'two.txt'),path=home+'/two.txt')
-        assert job['state']=='uploading', job
-        wait('transfer_status','uploaded',transfer_id=job['transfer_id'])
-        assert call('read_file',path=home+'/two.txt')['content']=='second'
+        job = call('download_file',path=home+'/from-copy.bin',local_path=str(send/'roundtrip.bin'))
+        assert job['state'] == 'downloading', job
+        wait('transfer_status','downloaded',transfer_id=job['transfer_id'])
+        assert (send/'roundtrip.bin').read_bytes() == payload
+        # The test account cannot write in the root-owned directory above its home.
+        denied = home.rsplit('/', 1)[0] + '/denied.bin'
+        job = call('upload_file', local_path=str(receive/'copy.bin'), path=denied)
+        assert job['state'] == 'uploading', job
+        assert wait('transfer_status', 'failed', transfer_id=job['transfer_id'])['error']
+        job = call('upload_file', local_path=str(send/'missing.bin'), path=home+'/missing.bin')
+        assert job['state'] == 'uploading', job
+        assert wait('transfer_status', 'failed', transfer_id=job['transfer_id'])['error']
         path = '/tmp/rusth-' + uuid.uuid4().hex
         assert call('upload_file', path=path, content='你好')['bytes'] == 6
         assert 'error' in call('upload_file', path=path, content='replacement')
@@ -167,6 +161,29 @@ def check_agent(profile):
         direct = call('request_access',connection='WSL Ubuntu',purpose='手动指定的终端')
         assert direct['state'] in ('ready','connecting'),direct
         wait('status','ready')
+        # Standard mode still asks for local file access.
+        job = call('upload_file',local_path=str(receive/'copy.bin'),path=home+'/outside.bin')
+        assert job['state'] == 'pending_approval', job
+        assert not call('status')['can_release']
+        assert call('execute',command='echo blocked')['code'] == 'transfer_busy'
+        assert call('release')['code'] == 'transfer_busy'
+        assert call('cancel_transfer',transfer_id=job['transfer_id'])['cancel_requested']
+        wait('transfer_status','cancelled',transfer_id=job['transfer_id'])
+        wait('status','ready')
+        # A single approval for this task covers siblings only in this direction.
+        task = profile/'task'
+        task.mkdir()
+        (task/'one.txt').write_text('first', encoding='utf-8')
+        (task/'two.txt').write_text('second', encoding='utf-8')
+        time.sleep(.6)
+        (profile/'check-folder').touch()
+        job = call('upload_file',local_path=str(task/'one.txt'),path=home+'/one.txt')
+        assert job['state']=='pending_approval', job
+        wait('transfer_status','uploaded',transfer_id=job['transfer_id'])
+        job = call('upload_file',local_path=str(task/'two.txt'),path=home+'/two.txt')
+        assert job['state']=='uploading', job
+        wait('transfer_status','uploaded',transfer_id=job['transfer_id'])
+        assert call('read_file',path=home+'/two.txt')['content']=='second'
         assert call('release')['state']=='released'
         (profile/'manual-done').touch()
         await_ui('strict-ready')

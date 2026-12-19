@@ -31,14 +31,7 @@ pub(super) fn file_permission(
         let download = matches!(request, FileRequest::RusthDownloadFile { .. });
         let directory = matches!(request, FileRequest::RusthUploadDirectory { .. });
         let local_path = std::path::Path::new(local);
-        let roots = if download {
-            &settings.download_dirs
-        } else {
-            &settings.upload_dirs
-        };
-        let approved = settings.automatic(&session.c, signer).is_some()
-            && roots.iter().any(|root| local_path.starts_with(root));
-        if approved
+        if settings.automatic(&session.c, signer).is_some()
             || (!strict
                 && agent
                     .folders
@@ -220,43 +213,6 @@ impl Rusth {
         }
     }
 
-    fn pick_mcp_folders(&mut self, download: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let form = self.form_no;
-        cx.spawn_in(w, async move |weak, cx| {
-            if let Some(picked) = rfd::AsyncFileDialog::new().pick_folders().await {
-                let _ = weak.update_in(cx, |a, _, cx| {
-                    if a.form_no != form {
-                        return;
-                    }
-                    let mut invalid = false;
-                    a.update_mcp_settings(|settings| {
-                        let roots = if download {
-                            &mut settings.download_dirs
-                        } else {
-                            &mut settings.upload_dirs
-                        };
-                        for item in picked {
-                            let path = item.path().to_owned();
-                            if !path
-                                .to_str()
-                                .is_some_and(crate::agent_ipc::valid_local_path)
-                            {
-                                invalid = true;
-                            } else if !roots.contains(&path) {
-                                roots.push(path);
-                            }
-                        }
-                    });
-                    if invalid {
-                        a.form_error = "请选择本机磁盘中的子目录。".into();
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     fn copy_trusted_config(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         use base64::{engine::general_purpose::STANDARD, Engine};
         use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -313,15 +269,6 @@ impl Rusth {
             self.form_error = "连接已变化，请重新打开权限设置。".into();
             return;
         }
-        settings.until = if settings.mode == McpMode::Automation {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-                + if settings.hour { 3600 } else { 900 }
-        } else {
-            0
-        };
         settings.suspended.clear();
         let stricter = settings.mode == McpMode::Strict && self.prefs.mcp.mode != McpMode::Strict;
         let mut prefs = self.prefs.clone();
@@ -374,30 +321,17 @@ impl Rusth {
                 .flex_1(),
             );
         }
-        let explanation=match s.mode {
-            McpMode::Strict=>"每次连接均需确认。每次本机文件传输和指定覆盖的内容上传也需确认。",
-            McpMode::Standard=>"右键开启控制后，精确指定主机即可连接。传输时可为本次任务记住目录。",
-            McpMode::Automation=>"有效期内，可信客户端可直接连接下方主机，并按指定方向传输目录内的文件。其他请求按标准模式处理。",
+        let explanation = match s.mode {
+            McpMode::Strict => "每次连接和文件传输都需要确认。",
+            McpMode::Standard => {
+                "手动开启控制后，精确指定主机即可连接。文件传输可记住本次任务的目录。"
+            }
+            McpMode::Automation => "可信客户端可直接连接选中的主机。",
         };
         let mut body = col()
             .gap(px(12.))
             .child(modes)
             .child(label(explanation, 13., p.dim));
-        if s.mode == McpMode::Automation {
-            let mut duration = row()
-                .gap(px(5.))
-                .child(heading("本次自动授权"))
-                .child(spacer());
-            for (hour, name) in [(false, "15 分钟"), (true, "1 小时")] {
-                duration = duration.child(self.option(
-                    cx,
-                    name,
-                    (hour == s.hour).then_some(p.raised),
-                    move |a, _, _| a.update_mcp_settings(|v| v.hour = hour),
-                ));
-            }
-            body = body.child(duration);
-        }
         let generated = s.client_key.is_some() && s.client_key != self.prefs.mcp.client_key;
         let mut client = row()
             .gap(px(6.))
@@ -429,7 +363,7 @@ impl Rusth {
         body = body
             .child(client.child(self.btn(cx, copy_label, false, Self::copy_trusted_config)))
             .child(label(help, 12., if generated { p.accent } else { p.dim }));
-        body = body.child(heading("向可信客户端公开的主机"));
+        body = body.child(heading("可用主机"));
         let mut hosts = col()
             .id("mcp-hosts")
             .max_h(px(148.))
@@ -472,68 +406,14 @@ impl Rusth {
         if self.connections.is_empty() {
             hosts = hosts.child(label("请先在连接库中保存主机。", 13., p.dim).p(px(10.)));
         }
-        body = body.child(hosts).child(label(
-            "只公开名称、地址和端口。修改连接后需要重新选择。",
-            12.,
-            p.dim,
-        ));
-        if s.mode == McpMode::Automation {
-            if !s.suspended.is_empty() {
-                body = body.child(label(
-                    "有主机因接管或停止已暂停自动授权。保存后将重新授权所有勾选的主机。",
-                    12.,
-                    p.warn,
-                ));
-            }
-            for (download, dirs, title, button) in [
-                (false, &s.upload_dirs, "可从本机上传", "添加上传目录"),
-                (true, &s.download_dirs, "可下载到本机", "添加下载目录"),
-            ] {
-                body = body.child(
-                    row()
-                        .justify_between()
-                        .child(heading(title))
-                        .child(self.btn(cx, button, false, move |a, w, c| {
-                            a.pick_mcp_folders(download, w, c)
-                        })),
-                );
-                for (i, root) in dirs.iter().enumerate() {
-                    let id = if download {
-                        "remove-download"
-                    } else {
-                        "remove-upload"
-                    };
-                    body = body.child(
-                        row()
-                            .gap(px(6.))
-                            .child(
-                                label(root.display().to_string(), 12., p.text)
-                                    .flex_1()
-                                    .min_w_0(),
-                            )
-                            .child(
-                                action(cx, (id, i), move |a, _, _| {
-                                    a.update_mcp_settings(|v| {
-                                        let list = if download {
-                                            &mut v.download_dirs
-                                        } else {
-                                            &mut v.upload_dirs
-                                        };
-                                        if i < list.len() {
-                                            list.remove(i);
-                                        }
-                                    })
-                                })
-                                .p(px(5.))
-                                .child(ico("x", 14., p.dim)),
-                            ),
-                    );
-                }
-            }
+        body = body
+            .child(hosts)
+            .child(label("修改连接后需要重新选择。", 12., p.dim));
+        if s.mode == McpMode::Automation && !s.suspended.is_empty() {
             body = body.child(label(
-                "包含子目录。建议单独选择构建产物和下载目录。保存后重新计时，到期恢复标准模式。",
+                "有主机因接管或停止已暂停自动授权。保存后将重新授权所有勾选的主机。",
                 12.,
-                p.dim,
+                p.warn,
             ));
         }
         if s.mode == McpMode::Strict
@@ -549,7 +429,7 @@ impl Rusth {
                 .as_ref()
                 .is_some_and(|a| a.grant.is_some_and(|g| g.automated) || !a.folders.is_empty())
         }) {
-            body = body.child(label("保存会收回现有自动授权和临时目录权限。", 12., p.warn));
+            body = body.child(label("保存后，现有自动授权和临时授权会失效。", 12., p.warn));
         }
         body
     }

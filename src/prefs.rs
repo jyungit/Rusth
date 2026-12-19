@@ -38,10 +38,6 @@ pub struct McpSettings {
     pub client_key: Option<[u8; 32]>,
     pub hosts: Vec<TrustedHost>,
     pub suspended: Vec<String>,
-    pub upload_dirs: Vec<std::path::PathBuf>,
-    pub download_dirs: Vec<std::path::PathBuf>,
-    pub hour: bool,
-    pub until: u64,
 }
 
 impl McpSettings {
@@ -57,25 +53,12 @@ impl McpSettings {
         &self,
         host: &rusth_core::ConnectionInfo,
         signer: Option<[u8; 32]>,
-    ) -> Option<std::time::Duration> {
-        self.remaining().filter(|_| {
-            self.trusted(signer) && self.visible(host) && !self.suspended.contains(&host.id)
-        })
-    }
-
-    pub fn remaining(&self) -> Option<std::time::Duration> {
-        if self.mode != McpMode::Automation {
-            return None;
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_secs();
-        let seconds = self
-            .until
-            .saturating_sub(now)
-            .min(if self.hour { 3600 } else { 900 });
-        (seconds > 0).then_some(std::time::Duration::from_secs(seconds))
+    ) -> Option<()> {
+        (self.mode == McpMode::Automation
+            && self.trusted(signer)
+            && self.visible(host)
+            && !self.suspended.contains(&host.id))
+        .then_some(())
     }
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -222,10 +205,25 @@ mod tests {
         assert_eq!(old.mcp.mode, McpMode::Standard);
         assert!(old.mcp.hosts.is_empty() && old.mcp.client_key.is_none());
         old.mcp.mode = McpMode::Strict;
-        old.mcp.upload_dirs.push(r"E:\build".into());
         let dir = tempfile::tempdir().unwrap();
         old.save(dir.path()).unwrap();
         assert!(Prefs::load(dir.path()).unwrap().mcp == old.mcp);
+    }
+    #[test]
+    fn automation_has_no_time_limit() {
+        let settings: McpSettings = serde_json::from_value(serde_json::json!({
+            "mode": "automation",
+            "upload_dirs": ["D:/aaa"],
+            "download_dirs": [],
+            "until": u64::MAX,
+            "client_key": vec![1; 32]
+        }))
+        .unwrap();
+        assert_eq!(settings.client_key, Some([1; 32]));
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert!(saved.get("upload_dirs").is_none());
+        assert!(saved.get("download_dirs").is_none());
+        assert!(saved.get("until").is_none());
     }
     #[test]
     fn shell_paths() {

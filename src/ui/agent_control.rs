@@ -125,7 +125,7 @@ impl Rusth {
             ))
             .child(step(
                 "3   查看授权状态",
-                "仅在收到授权提示时核对配对码和目标主机。标准模式下，右键开启控制后精确指定主机即可直接连接。可在「权限设置」管理可信主机、客户端和目录。",
+                "仅在收到授权提示时核对配对码和目标主机。标准模式下，右键开启控制后精确指定主机即可直接连接。可在「权限设置」管理可信客户端和主机。",
             ))
     }
     fn focus_existing_agent(
@@ -244,7 +244,7 @@ impl Rusth {
         }
     }
     pub(super) fn suspend_automation(&mut self, id: Id) {
-        if self.prefs.mcp.remaining().is_none() {
+        if self.prefs.mcp.mode != prefs::McpMode::Automation {
             return;
         }
         let Some(host) = self

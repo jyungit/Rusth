@@ -201,7 +201,6 @@ impl Rusth {
             self.mcp = None;
             self.peers.0.clear();
             self.prefs.mcp_enabled = false;
-            self.prefs.mcp.until = 0;
             for t in &mut self.sessions {
                 t.open_agent_on_connect = None;
                 if let Some(a) = &mut t.agent {
@@ -244,12 +243,7 @@ impl Rusth {
                 });
                 let grace = active
                     .filter(|_| self.prefs.mcp.mode != McpMode::Strict)
-                    .map(|tab| {
-                        self.prefs
-                            .mcp
-                            .automatic(&tab.c, self.peers.signer(client))
-                            .unwrap_or(Duration::from_secs(30))
-                    });
+                    .map(|_| Duration::from_secs(30));
                 if !self.peers.detach(client, grace) {
                     self.revoke_client(client, w, cx);
                 }
@@ -407,7 +401,7 @@ impl Rusth {
             let grant = Grant {
                 automated: auto.is_some(),
                 client,
-                expires: auto.map(|remaining| Instant::now() + remaining),
+                expires: None,
             };
             let manual = self.prefs.mcp.mode != McpMode::Strict;
             if let Some(t) = self
@@ -913,14 +907,13 @@ mod tests {
     }
 
     #[test]
-    fn automatic_access_is_scoped_to_saved_host_client_and_time() {
+    fn automatic_access_is_scoped_to_saved_host_client_without_time_limit() {
         use crate::prefs::{McpMode, McpSettings, TrustedHost};
         let host = host("demo-web", "10.0.0.5");
         let mut settings = McpSettings {
             mode: McpMode::Automation,
             client_key: Some([1; 32]),
             hosts: vec![TrustedHost::from(&host)],
-            until: chrono::Utc::now().timestamp() as u64 + 300,
             ..Default::default()
         };
         let signer = settings.client_key;
@@ -938,9 +931,57 @@ mod tests {
         settings.suspended.clear();
         settings.mode = McpMode::Standard;
         assert!(settings.automatic(&host, signer).is_none());
-        settings.mode = McpMode::Automation;
-        settings.until = 0;
-        assert!(settings.automatic(&host, signer).is_none());
+    }
+
+    #[test]
+    fn automation_uses_paths_from_each_transfer_without_a_folder_prompt() {
+        use super::super::{mcp_settings::file_permission, Session};
+        use crate::agent::{files::Approval, Agent};
+        use crate::agent_ipc::FileRequest;
+        use crate::prefs::{McpMode, McpSettings, TrustedHost};
+        let tab = Session::new(1, host("demo-web", "10.0.0.5"), None);
+        let client = Uuid::new_v4();
+        let agent = Agent::new(1, client);
+        let mut settings = McpSettings {
+            mode: McpMode::Automation,
+            client_key: Some([1; 32]),
+            hosts: vec![TrustedHost::from(&tab.c)],
+            ..Default::default()
+        };
+        let upload = FileRequest::LocalUpload {
+            local_path: "D:/bbb/app.zip".into(),
+            path: "/srv/app.zip".into(),
+            overwrite: false,
+        };
+        let directory = FileRequest::RusthUploadDirectory {
+            local_path: r"E:\项目\dist".into(),
+            path: "/opt/app".into(),
+            overwrite: true,
+        };
+        let download = FileRequest::RusthDownloadFile {
+            local_path: "C:/logs/app.log".into(),
+            path: "/var/log/app.log".into(),
+            overwrite: true,
+        };
+        let decide = |req, settings: &McpSettings, signer, busy| {
+            file_permission(req, &tab, &agent, settings, signer, client, busy)
+        };
+        for request in [&upload, &directory, &download] {
+            assert!(request.validate());
+            assert!(matches!(
+                decide(request, &settings, settings.client_key, true),
+                (Approval::Direct, None)
+            ));
+            assert!(matches!(
+                decide(request, &settings, None, false),
+                (Approval::Wait(_), Some(_))
+            ));
+        }
+        settings.suspended.push(tab.c.id.clone());
+        assert!(matches!(
+            decide(&upload, &settings, settings.client_key, false),
+            (Approval::Wait(_), Some(_))
+        ));
     }
 
     #[test]

@@ -332,10 +332,10 @@ impl Rusth {
                             step = match step {
                                 1 if trial.agent => 117,
                                 120 => 2,
-                                3 if trial.agent => 128,
-                                129 => 125,
+                                3 if trial.agent => 125,
+                                129 => 127,
                                 126 => 130,
-                                131 => 127,
+                                131 => 128,
                                 127 => 132,
                                 134 => 115,
                                 7 => 124,
@@ -469,10 +469,11 @@ impl Rusth {
                     .map(prefs::TrustedHost::from)
                     .collect();
                 settings.mode = prefs::McpMode::Automation;
-                settings.upload_dirs = vec![run.root.join("send")];
-                settings.download_dirs = vec![run.root.join("receive")];
                 self.save_mcp_settings(settings, w, c);
-                assert!(Prefs::load(&run.root).unwrap().mcp.remaining().is_some());
+                assert_eq!(
+                    Prefs::load(&run.root).unwrap().mcp.mode,
+                    prefs::McpMode::Automation
+                );
                 fs::write(run.root.join("automation-ready"), "").unwrap();
             }
             128 => {

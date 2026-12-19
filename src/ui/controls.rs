@@ -751,9 +751,9 @@ impl Rusth {
                             .child(self.btn(cx, "配置指南", false, Self::show_agent_guide)),
                     )
                     .child(row().justify_between().child(label(match self.prefs.mcp.mode {
-                        prefs::McpMode::Strict=>"严格模式".into(),
-                        prefs::McpMode::Standard=>"标准模式".into(),
-                        prefs::McpMode::Automation=>self.prefs.mcp.remaining().map_or_else(||"自动化已到期 · 标准模式".into(),|d|format!("自动化 · 剩余 {} 分钟",d.as_secs().div_ceil(60)))
+                        prefs::McpMode::Strict=>"严格模式",
+                        prefs::McpMode::Standard=>"标准模式",
+                        prefs::McpMode::Automation=>"自动化模式"
                     },12.,p.dim)).child(self.btn(cx,"权限设置",false,Self::show_mcp_settings)));
             }
             Popup::Settings => {

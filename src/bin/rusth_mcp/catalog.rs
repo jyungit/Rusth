@@ -55,7 +55,7 @@ pub(super) fn tools() -> Value {
             name,
             "rusth_upload_file" | "rusth_upload_directory" | "rusth_download_file"
         ) {
-            props["local_path"] = json!({"type":"string","description":"Absolute Windows drive path. Rusth asks for confirmation outside approved folders."});
+            props["local_path"] = json!({"type":"string","description":"Absolute Windows drive path chosen for this transfer. No folder setup or file prompt is needed for authorized automation."});
             props["overwrite"] = json!({"type":"boolean","default":false,"description":"Replace existing files only if intended."});
             if name != "rusth_upload_file" {
                 required.push("local_path");
