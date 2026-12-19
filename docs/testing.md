@@ -31,7 +31,7 @@ pwsh -NoProfile -File tools/smoke.ps1
 ```powershell
 # 仅检查临时服务和回环连接
 python -X utf8 tools/wsl-test.py --probe
-# 验证 MCP 按名称或 IP 片段申请、拒绝、授权隔离、手动配对、独立与复用终端、暂停接管及关闭服务器
+# 验证 MCP 三种授权模式、多主机会话隔离、断线恢复、脚本与输出分页、目录传输、暂停接管及关闭服务器
 python -X utf8 tools/wsl-test.py --agent
 # 测试 GPUI 客户端、真实 SSH 与 SFTP，并采样传输动画
 python -X utf8 tools/wsl-test.py --distro Ubuntu --motion

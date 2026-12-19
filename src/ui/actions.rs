@@ -37,6 +37,7 @@ impl Rusth {
         let Some(index) = self.sessions.iter().position(|s| s.id == id) else {
             return;
         };
+        self.suspend_automation(id);
         self.stop_children(id);
         self.sessions.remove(index);
         if self.active == id {
@@ -290,6 +291,8 @@ impl Rusth {
                 });
                 return;
             }
+            Modal::McpSettings(settings) => return self.save_mcp_settings(*settings, w, cx),
+            Modal::FileAccess(approval) => return self.approve_files(*approval, w, cx),
             Modal::Access(request) => {
                 self.approve_access(*request, w, cx);
                 return;
@@ -924,6 +927,7 @@ impl Rusth {
                 match r {
                     Ok((list, c)) => {
                         self.connections = list;
+                        self.refresh_mcp_hosts();
                         self.dismiss(w, cx);
                         if let Some((c, secret)) = c {
                             self.start(c, secret, None, None, w, cx)

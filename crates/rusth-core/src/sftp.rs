@@ -351,6 +351,10 @@ async fn collect_upload_entry(
     if cancel_requested(cancel) {
         return Err(CoreError::Cancelled);
     }
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&metadata) & 0x400 != 0 {
+        return Err(CoreError::Channel("不能递归上传重解析点".into()));
+    }
     if metadata.is_dir() {
         plan.push(UploadPlanEntry {
             local_path: local_path.to_path_buf(),
@@ -586,7 +590,7 @@ pub async fn download(
     .await
 }
 
-async fn download_cancellable(
+pub async fn download_cancellable(
     sftp: &SftpSession,
     remote_path: &str,
     local_path: &Path,

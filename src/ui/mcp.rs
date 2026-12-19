@@ -1,10 +1,73 @@
 use super::{agent_control::same_host, controls::*, *};
+use crate::prefs::McpMode;
 use crate::{
     agent::{Agent, Control, Event, Grant, Server},
     agent_ipc::{valid_text, Request},
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
+
+// Each bridge channel has its own ephemeral signing key. A reconnect can
+// restore only that channel, even when the same program controls many hosts.
+struct Binding {
+    peer: crate::agent::Peer,
+    pipe: Uuid,
+    owner: Uuid,
+    detached_until: Option<Instant>,
+}
+#[derive(Default)]
+pub(super) struct Peers(Vec<Binding>);
+
+impl Peers {
+    fn identify(&mut self, pipe: Uuid, peer: crate::agent::Peer, mode: McpMode) {
+        if mode != McpMode::Strict {
+            if let Some(binding) = self.0.iter_mut().find(|b| {
+                b.peer == peer && b.detached_until.is_none_or(|until| until > Instant::now())
+            }) {
+                binding.pipe = pipe;
+                binding.detached_until = None;
+                return;
+            }
+        }
+        self.0.push(Binding {
+            peer,
+            pipe,
+            owner: Uuid::new_v4(),
+            detached_until: None,
+        });
+    }
+
+    fn owner(&self, pipe: Uuid) -> Uuid {
+        self.0
+            .iter()
+            .find(|b| b.pipe == pipe)
+            .map_or(pipe, |b| b.owner)
+    }
+
+    fn signer(&self, owner: Uuid) -> Option<[u8; 32]> {
+        self.0
+            .iter()
+            .find(|b| b.owner == owner)
+            .and_then(|b| b.peer.signer)
+    }
+
+    pub(super) fn disconnected(&self, owner: Uuid) -> bool {
+        self.0
+            .iter()
+            .any(|b| b.owner == owner && b.detached_until.is_some())
+    }
+
+    fn detach(&mut self, owner: Uuid, grace: Option<Duration>) -> bool {
+        if let Some(index) = self.0.iter().position(|b| b.owner == owner) {
+            if let Some(time) = grace {
+                self.0[index].detached_until = Some(Instant::now() + time);
+                return true;
+            }
+            self.0.swap_remove(index);
+        }
+        false
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Launch {
@@ -69,6 +132,23 @@ fn matching_hosts(connections: &[ConnectionInfo], query: &str) -> Vec<Connection
     matches
 }
 
+pub(super) fn matches_manual_host(
+    host: &ConnectionInfo,
+    connections: &[ConnectionInfo],
+    query: &str,
+) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return false;
+    }
+    let matches =
+        |c: &ConnectionInfo| c.name.to_lowercase() == query || c.host.to_lowercase() == query;
+    let mut candidates = connections.iter().filter(|c| matches(c));
+    matches(host)
+        && candidates.next().is_some_and(|c| same_host(c, host))
+        && candidates.next().is_none()
+}
+
 impl Access {
     fn pending(&self) -> Value {
         json!({"state":"pending_approval","pairing_id":self.pairing})
@@ -80,6 +160,13 @@ impl Access {
         self.selected = index;
         self.independent = true;
         self.reusable = self.host().and_then(|host| {
+            if sessions.iter().any(|t| {
+                same_host(&t.c, host)
+                    && (t.agent.as_ref().is_some_and(Agent::locked)
+                        || t.open_agent_on_connect.is_some())
+            }) {
+                return None;
+            }
             let mut eligible = sessions
                 .iter()
                 .filter(|t| same_host(&t.c, host) && t.agent.is_none() && t.term.ready());
@@ -112,7 +199,9 @@ impl Rusth {
     pub(super) fn toggle_mcp(&mut self, cx: &mut Context<Self>) {
         if self.mcp.is_some() {
             self.mcp = None;
+            self.peers.0.clear();
             self.prefs.mcp_enabled = false;
+            self.prefs.mcp.until = 0;
             for t in &mut self.sessions {
                 t.open_agent_on_connect = None;
                 if let Some(a) = &mut t.agent {
@@ -138,12 +227,68 @@ impl Rusth {
         if self.mcp.as_ref().is_none_or(|s| s.id != server) {
             return;
         }
+        let pipe = client;
+        let client = self.peers.owner(pipe);
         match event {
+            Event::Identified(peer) => self.peers.identify(pipe, peer, self.prefs.mcp.mode),
             Event::ListenerFailed => {
                 self.toggle_mcp(cx);
                 self.error("MCP 服务器意外停止，请重新启用");
             }
-            Event::Disconnected => self.revoke_client(client, w, cx),
+            Event::Disconnected => {
+                let active = self.sessions.iter().find(|t| {
+                    t.agent.as_ref().is_some_and(|a| {
+                        matches!(a.control, Control::Active | Control::Paused)
+                            && a.grant.is_some_and(|g| g.client == client && !g.expired())
+                    })
+                });
+                let grace = active
+                    .filter(|_| self.prefs.mcp.mode != McpMode::Strict)
+                    .map(|tab| {
+                        self.prefs
+                            .mcp
+                            .automatic(&tab.c, self.peers.signer(client))
+                            .unwrap_or(Duration::from_secs(30))
+                    });
+                if !self.peers.detach(client, grace) {
+                    self.revoke_client(client, w, cx);
+                }
+            }
+            Event::Request(Request::File { transfer }, reply) => {
+                if reply.is_closed() {
+                    return;
+                }
+                if let Some(t) = self.sessions.iter_mut().find(|s| {
+                    s.agent
+                        .as_ref()
+                        .and_then(|a| a.grant)
+                        .is_some_and(|g| g.client == client)
+                }) {
+                    let (approval, prompt) = mcp_settings::file_permission(
+                        &transfer,
+                        t,
+                        t.agent.as_ref().unwrap(),
+                        &self.prefs.mcp,
+                        self.peers.signer(client),
+                        client,
+                        self.modal.is_some() || self.saving,
+                    );
+                    t.agent.as_mut().unwrap().start_transfer(
+                        self.state.clone(),
+                        client,
+                        t.term.online,
+                        transfer,
+                        reply,
+                        approval,
+                    );
+                    if let Some(consent) = prompt.filter(|c| !c.allow.is_closed()) {
+                        self.show(Modal::FileAccess(consent), w, cx);
+                        w.activate_window();
+                    }
+                } else {
+                    let _ = reply.send(json!({"error":"请先获得 Agent 终端授权"}));
+                }
+            }
             Event::Request(req, reply) => {
                 if !reply.is_closed() {
                     let response = self.agent_request(client, req, w, cx);
@@ -159,51 +304,88 @@ impl Rusth {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Value {
-        if let Some(t) = self
-            .sessions
-            .iter_mut()
-            .find(|s| s.agent.as_ref().is_some_and(Agent::locked))
-        {
-            let agent = t.agent.as_mut().unwrap();
-            if agent.control == Control::Waiting && matches!(req, Request::Connect) {
-                agent.grant = Some(Grant {
-                    client,
-                    expires: None,
-                });
-            }
-            if agent.grant.is_none_or(|g| g.client != client) {
-                return json!({"error":"已有其他 Agent 终端或申请，请在 Rusth 中确认"});
-            }
-            return agent.respond(&mut t.term, req);
+        if matches!(req, Request::ListConnections) {
+            let settings = &self.prefs.mcp;
+            let signer = self.peers.signer(client);
+            let trusted = settings.trusted(signer);
+            let connections: Vec<_> = self.connections.iter()
+                .filter(|host| trusted && settings.visible(host))
+                .map(|host| json!({"name":host.name,"host":host.host,"port":host.port,
+                    "auto_connect": settings.automatic(host,signer).is_some() && matches_manual_host(host,&self.connections,&host.name)}))
+                .collect();
+            return json!({"connections":connections,"trusted_client":trusted});
         }
-        if matches!(req, Request::Release) {
+        // Route existing grants by pipe ownership, never by the selected tab.
+        if let Some(t) = self.sessions.iter_mut().find(|s| {
+            s.agent
+                .as_ref()
+                .and_then(|a| a.grant)
+                .is_some_and(|g| g.client == client)
+        }) {
+            let agent = t.agent.as_mut().unwrap();
+            let request = match &req {
+                Request::Access { connection, .. } => {
+                    if !matches_manual_host(&t.c, &self.connections, connection) {
+                        return json!({"error":"当前会话已绑定另一目标，请使用新的连接申请"});
+                    }
+                    Request::Status
+                }
+                _ => req,
+            };
+            return agent.respond(&mut t.term, request);
+        }
+        if matches!(req, Request::Release | Request::ForceRelease) {
             self.revoke_client(client, w, cx);
             return json!({"state":"released"});
         }
         if let Some(Modal::Access(access)) = &self.modal {
-            if access.client == client && matches!(req, Request::Status | Request::Connect) {
-                return access.pending();
+            if access.client == client {
+                if matches!(req, Request::Status | Request::Connect)
+                    || matches!(&req, Request::Access{connection,..} if connection.trim().to_lowercase()==access.query.to_lowercase())
+                {
+                    return access.pending();
+                }
+                return json!({"error":"正在等待授权","code":"pending_approval"});
             }
         }
-        let pending = self
+        let connecting = self
             .sessions
             .iter()
             .filter_map(|s| s.open_agent_on_connect)
-            .next()
-            .or(match self.modal {
+            .chain(match self.modal {
                 Some(Modal::Password(_, Some(LoginTarget::Agent(l)))) => Some(l),
                 _ => None,
-            });
-        if let Some(launch) = pending {
-            if launch.grant.is_some_and(|g| g.client == client)
-                && matches!(req, Request::Status | Request::Connect)
-            {
-                return json!({"state":"connecting"});
-            }
-            return json!({"error":"正在连接，请等待 Rusth 完成登录"});
+            })
+            .any(|l| l.grant.is_some_and(|g| g.client == client && !g.expired()));
+        if connecting {
+            return if matches!(
+                req,
+                Request::Status | Request::Connect | Request::Access { .. }
+            ) {
+                json!({"state":"connecting"})
+            } else {
+                json!({"error":"正在连接，请等待 Rusth 完成登录"})
+            };
         }
         if matches!(req, Request::Connect) {
-            return json!({"error":"请在 Rusth 中右键主机卡片选择「Agent 控制」，或用 rusth_request_access 申请授权"});
+            let mut waiting = self.sessions.iter_mut().filter(|s| {
+                s.agent
+                    .as_ref()
+                    .is_some_and(|a| a.control == Control::Waiting && a.grant.is_none())
+            });
+            let Some(t) = waiting.next() else {
+                return json!({"error":"请在 Rusth 中选择「Agent 控制」，或用 rusth_request_access 申请授权"});
+            };
+            if waiting.next().is_some() {
+                return json!({"error":"多个终端正在等待，请用 rusth_request_access 指定主机","code":"ambiguous"});
+            }
+            let agent = t.agent.as_mut().unwrap();
+            agent.grant = Some(Grant {
+                automated: false,
+                client,
+                expires: None,
+            });
+            return agent.respond(&mut t.term, Request::Connect);
         }
         let Request::Access {
             source,
@@ -213,13 +395,80 @@ impl Rusth {
         else {
             return json!({"state":"denied","error":"请求被拒绝、连接失败或授权已结束"});
         };
-        if self.modal.is_some() || self.saving {
-            return json!({"error":"Rusth 正在处理其他请求，请稍后再试"});
-        }
         if !valid_text(&source, 64) || !valid_text(&connection, 128) || !valid_text(&purpose, 200) {
             return json!({"error":"请提供有效的来源、连接关键词和操作目的"});
         }
         let candidates = matching_hosts(&self.connections, &connection);
+        let exact = candidates
+            .first()
+            .filter(|c| matches_manual_host(c, &self.connections, &connection));
+        if let Some(host) = exact {
+            let auto = self.prefs.mcp.automatic(host, self.peers.signer(client));
+            let grant = Grant {
+                automated: auto.is_some(),
+                client,
+                expires: auto.map(|remaining| Instant::now() + remaining),
+            };
+            let manual = self.prefs.mcp.mode != McpMode::Strict;
+            if let Some(t) = self
+                .sessions
+                .iter_mut()
+                .find(|s| same_host(&s.c, host) && s.agent.as_ref().is_some_and(Agent::locked))
+            {
+                if t.c.updated_at != host.updated_at {
+                    return json!({"error":"此连接已修改，请关闭旧的 Agent 终端后重新打开","code":"target_changed"});
+                }
+                let agent = t.agent.as_mut().unwrap();
+                if agent.control != Control::Waiting || agent.grant.is_some() {
+                    return json!({"error":"此目标已有其他 Agent 控制，请先结束该任务","code":"target_busy"});
+                }
+                agent.grant = Some(grant);
+                if manual {
+                    agent.control = Control::Active;
+                }
+                let response = agent.respond(&mut t.term, Request::Connect);
+                if !manual && self.modal.is_none() {
+                    let id = t.id;
+                    self.select(id, w, cx);
+                    w.activate_window();
+                }
+                cx.notify();
+                return response;
+            }
+            let pending = self
+                .sessions
+                .iter_mut()
+                .filter(|s| same_host(&s.c, host))
+                .find_map(|s| s.open_agent_on_connect.as_mut())
+                .or_else(|| match &mut self.modal {
+                    Some(Modal::Password(c, Some(LoginTarget::Agent(l)))) if same_host(c, host) => {
+                        Some(l)
+                    }
+                    _ => None,
+                });
+            if let Some(launch) = pending {
+                if manual && launch.grant.is_none() {
+                    launch.grant = Some(grant);
+                    return json!({"state":"connecting"});
+                }
+                return json!({"error":"此主机正在连接，请稍后再申请","code":"target_busy"});
+            }
+            if auto.is_some() && self.modal.is_none() && !self.saving {
+                self.connect_agent(
+                    host.clone(),
+                    Launch {
+                        grant: Some(grant),
+                        switch: false,
+                    },
+                    w,
+                    cx,
+                );
+                return json!({"state":"connecting"});
+            }
+        }
+        if self.modal.is_some() || self.saving {
+            return json!({"error":"Rusth 正在处理其他请求，请稍后再试","code":"busy"});
+        }
         if candidates.is_empty() {
             return json!({"error":"未找到匹配的连接，请向用户确认连接名称或主机地址的关键词"});
         }
@@ -259,10 +508,12 @@ impl Rusth {
                 .connections
                 .iter()
                 .any(|h| same_host(h, host) && h.updated_at == host.updated_at)
-            || self
-                .sessions
-                .iter()
-                .any(|s| s.agent.as_ref().is_some_and(Agent::locked))
+            || self.sessions.iter().any(|s| {
+                same_host(&s.c, host)
+                    && (s.agent.as_ref().is_some_and(|a| {
+                        a.locked() && (a.control != Control::Waiting || a.grant.is_some())
+                    }) || s.open_agent_on_connect.is_some_and(|l| l.grant.is_some()))
+            })
         {
             self.dismiss(w, cx);
             self.error("请求已过期或连接已变化，请重新申请");
@@ -270,10 +521,34 @@ impl Rusth {
         }
         let seconds = DURATIONS[access.duration].1;
         let grant = Grant {
+            automated: false,
             client: access.client,
             expires: (seconds != 0).then(|| Instant::now() + Duration::from_secs(seconds)),
         };
         self.dismiss(w, cx);
+        // A user can resolve an ambiguous query to a terminal they already
+        // opened. Reuse that waiting terminal after this explicit approval.
+        if let Some(t) = self.sessions.iter_mut().find(|s| {
+            same_host(&s.c, host)
+                && (s
+                    .agent
+                    .as_ref()
+                    .is_some_and(|a| a.control == Control::Waiting)
+                    || s.open_agent_on_connect.is_some())
+        }) {
+            if let Some(a) = &mut t.agent {
+                a.grant = Some(grant);
+                a.control = Control::Active;
+            } else if let Some(l) = &mut t.open_agent_on_connect {
+                l.grant = Some(grant);
+                l.switch = access.switch;
+            }
+            let id = t.id;
+            if access.switch {
+                self.select(id, w, cx);
+            }
+            return;
+        }
         if access.independent {
             self.connect_agent(
                 host.clone(),
@@ -340,12 +615,37 @@ impl Rusth {
         }
     }
     pub(super) fn expire_access(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // A background login may have reached fingerprint verification while a
+        // different host's dialog was open. Show it as soon as the UI is free.
+        if self.modal.is_none() && !self.saving {
+            if let Some((id, (host, changed))) = self
+                .sessions
+                .iter()
+                .filter(|s| s.open_agent_on_connect.is_some())
+                .find_map(|s| s.trust.clone().map(|h| (s.id, h)))
+            {
+                self.show(Modal::Host(id, host, changed), w, cx);
+            }
+        }
+        if matches!(&self.modal, Some(Modal::FileAccess(consent)) if consent.allow.is_closed()) {
+            self.dismiss(w, cx);
+        }
         if matches!(&self.modal, Some(Modal::Access(a)) if a.requested.elapsed() >= Duration::from_secs(120))
         {
             self.dismiss(w, cx);
             self.note("Agent 申请已过期");
         }
-        let expired = self
+        while let Some(i) = self
+            .peers
+            .0
+            .iter()
+            .position(|b| b.detached_until.is_some_and(|t| t <= Instant::now()))
+        {
+            let owner = self.peers.0.swap_remove(i).owner;
+            self.revoke_client(owner, w, cx);
+            cx.notify();
+        }
+        while let Some(grant) = self
             .sessions
             .iter()
             .filter_map(|s| {
@@ -358,13 +658,20 @@ impl Rusth {
                 Some(Modal::Password(_, Some(LoginTarget::Agent(l)))) => l.grant,
                 _ => None,
             })
-            .find(|g| g.expired());
-        if let Some(grant) = expired {
+            .find(|g| g.expired())
+        {
             self.revoke_client(grant.client, w, cx);
             self.note("Agent 授权已到期，已交还控制权");
             cx.notify();
         }
         for t in &mut self.sessions {
+            if let Some(agent) = t.agent.as_mut().filter(|agent| {
+                agent.control == Control::Pending
+                    && agent.started.elapsed() >= Duration::from_secs(120)
+            }) {
+                agent.end(&mut t.term, false);
+                cx.notify();
+            }
             if t.agent
                 .as_ref()
                 .is_some_and(|a| a.parent == t.id && !a.locked())
@@ -533,7 +840,7 @@ impl Rusth {
             |a| a.switch = !a.switch,
         ))
         .child(label(
-            "请核对配对码。授权后该客户端可以执行命令并读取输出，操作目的仅供参考。",
+            "请核对配对码。授权后该客户端可以执行命令、读取输出、读取和上传文件，操作目的仅供参考。",
             12.,
             p.dim,
         ))
@@ -557,6 +864,157 @@ mod tests {
             key_path: None,
             updated_at: String::new(),
         }
+    }
+
+    #[test]
+    fn reconnect_requires_the_same_session_and_signer_before_expiry() {
+        use super::{McpMode, Peers};
+        use crate::agent::Peer;
+        use std::time::{Duration, Instant};
+        let mut peers = Peers::default();
+        let identity = Peer {
+            session: [1; 32],
+            signer: Some([2; 32]),
+        };
+        let pipe = Uuid::new_v4();
+        peers.identify(pipe, identity, McpMode::Standard);
+        let owner = peers.owner(pipe);
+        assert!(peers.detach(owner, Some(Duration::from_secs(30))));
+        for other in [
+            Peer {
+                session: [3; 32],
+                ..identity
+            },
+            Peer {
+                signer: None,
+                ..identity
+            },
+            Peer {
+                signer: Some([9; 32]),
+                ..identity
+            },
+        ] {
+            let next = Uuid::new_v4();
+            peers.identify(next, other, McpMode::Standard);
+            assert_ne!(peers.owner(next), owner);
+        }
+        let next = Uuid::new_v4();
+        peers.identify(next, identity, McpMode::Standard);
+        assert_eq!(peers.owner(next), owner);
+        assert_ne!(peers.owner(pipe), owner);
+        assert!(!peers.disconnected(owner));
+        peers.0[0].detached_until = Some(Instant::now());
+        let late = Uuid::new_v4();
+        peers.identify(late, identity, McpMode::Automation);
+        assert_ne!(peers.owner(late), owner);
+        let strict = Uuid::new_v4();
+        peers.identify(strict, identity, McpMode::Strict);
+        assert_ne!(peers.owner(strict), peers.owner(late));
+    }
+
+    #[test]
+    fn automatic_access_is_scoped_to_saved_host_client_and_time() {
+        use crate::prefs::{McpMode, McpSettings, TrustedHost};
+        let host = host("demo-web", "10.0.0.5");
+        let mut settings = McpSettings {
+            mode: McpMode::Automation,
+            client_key: Some([1; 32]),
+            hosts: vec![TrustedHost::from(&host)],
+            until: chrono::Utc::now().timestamp() as u64 + 300,
+            ..Default::default()
+        };
+        let signer = settings.client_key;
+        assert!(settings.automatic(&host, signer).is_some());
+        assert!(settings.automatic(&host, None).is_none());
+        assert!(settings.automatic(&host, Some([2; 32])).is_none());
+        let mut changed = host.clone();
+        changed.username = "other".into();
+        assert!(settings.automatic(&changed, signer).is_none());
+        changed = host.clone();
+        changed.updated_at = "new".into();
+        assert!(settings.automatic(&changed, signer).is_none());
+        settings.suspended.push(host.id.clone());
+        assert!(settings.automatic(&host, signer).is_none());
+        settings.suspended.clear();
+        settings.mode = McpMode::Standard;
+        assert!(settings.automatic(&host, signer).is_none());
+        settings.mode = McpMode::Automation;
+        settings.until = 0;
+        assert!(settings.automatic(&host, signer).is_none());
+    }
+
+    #[test]
+    fn directory_scope_is_per_task_and_direction() {
+        use super::super::{mcp_settings::file_permission, Session};
+        use crate::agent::{
+            files::{Approval, Folder},
+            Agent,
+        };
+        use crate::agent_ipc::FileRequest;
+        use crate::prefs::{McpMode, McpSettings};
+        let tab = Session::new(1, host("demo-web", "10.0.0.5"), None);
+        let mut agent = Agent::new(1, Uuid::new_v4());
+        agent.folders.push(Folder {
+            path: r"E:\build".into(),
+            download: false,
+        });
+        let decide = |req, mode| {
+            file_permission(
+                &req,
+                &tab,
+                &agent,
+                &McpSettings {
+                    mode,
+                    ..Default::default()
+                },
+                None,
+                Uuid::new_v4(),
+                false,
+            )
+        };
+        let send = |p: &str| FileRequest::LocalUpload {
+            path: "/tmp/file".into(),
+            local_path: p.into(),
+            overwrite: false,
+        };
+        assert!(matches!(
+            decide(send(r"E:\build\dist\file"), McpMode::Standard).0,
+            Approval::Direct
+        ));
+        assert!(matches!(
+            decide(send(r"E:\build-old\file"), McpMode::Standard).0,
+            Approval::Wait(_)
+        ));
+        let (strict, prompt) = decide(send(r"E:\build\file"), McpMode::Strict);
+        assert!(matches!(strict, Approval::Wait(_)));
+        assert!(prompt.unwrap().folder.is_none());
+        let download = FileRequest::RusthDownloadFile {
+            path: "/tmp/file".into(),
+            local_path: r"E:\build\file".into(),
+            overwrite: false,
+        };
+        assert!(matches!(
+            decide(download, McpMode::Standard).0,
+            Approval::Wait(_)
+        ));
+    }
+
+    #[test]
+    fn manual_access_requires_an_unambiguous_exact_target() {
+        let target = host("demo-web", "10.0.0.5");
+        let saved = std::slice::from_ref(&target);
+        let accepts = |query| super::matches_manual_host(&target, saved, query);
+        assert!(accepts(" DEMO-WEB "));
+        assert!(accepts("10.0.0.5"));
+        assert!(!accepts("demo"));
+        assert!(!accepts("other"));
+        assert!(!accepts(""));
+        assert!(!super::matches_manual_host(&target, &[], "demo-web"));
+        let mut changed = target.clone();
+        changed.username = "other".into();
+        assert!(!super::matches_manual_host(&target, &[changed], "demo-web"));
+        let duplicate = [target.clone(), host("demo-web", "10.0.0.6")];
+        assert!(!super::matches_manual_host(&target, &duplicate, "demo-web"));
     }
 
     #[test]

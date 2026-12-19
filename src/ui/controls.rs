@@ -405,6 +405,20 @@ impl Rusth {
                     "新建连接"
                 }
             }
+            Modal::McpSettings(settings) => {
+                ok = if settings.mode == prefs::McpMode::Automation {
+                    "保存并计时"
+                } else {
+                    "保存"
+                };
+                body = self.mcp_settings_body(settings, cx);
+                "MCP 权限设置"
+            }
+            Modal::FileAccess(approval) => {
+                ok = "允许传输";
+                body = self.file_consent(approval, cx);
+                "Agent 请求文件传输"
+            }
             Modal::Access(access) => {
                 ok = "允许操作";
                 awaiting_target = access.host().is_none();
@@ -413,7 +427,7 @@ impl Rusth {
             }
             Modal::EnableMcp(..) => {
                 ok = "启用并继续";
-                body = body.child("启用后，本机 AI 客户端可以向 Rusth 申请操作远程主机。每次都需要你确认授权。可在连接库的 MCP 菜单中关闭。");
+                body = body.child("启用后，本机 AI 客户端可以向 Rusth 申请操作远程主机。手动开启 Agent 控制后，精确匹配的申请将直接授权。可在连接库的 MCP 菜单中关闭。");
                 "启用 MCP 服务器？"
             }
             Modal::AgentGuide { bridge, copied } => {
@@ -553,7 +567,7 @@ impl Rusth {
         if !matches!(m, Modal::AgentGuide { .. }) {
             footer = footer.child(self.btn(
                 cx,
-                if matches!(m, Modal::Access(_)) {
+                if matches!(m, Modal::Access(_) | Modal::FileAccess(_)) {
                     "拒绝"
                 } else {
                     "取消"
@@ -589,7 +603,11 @@ impl Rusth {
             .bg(rgba(p.overlay))
             .child(
                 col()
-                    .w(px(if wide { 576. } else { 492. }))
+                    .w(px(if wide || matches!(m, Modal::McpSettings(_)) {
+                        576.
+                    } else {
+                        492.
+                    }))
                     .max_h(w.viewport_size().height - px(32.))
                     .p(px(22.))
                     .gap(px(18.))
@@ -696,7 +714,7 @@ impl Rusth {
                         ),
                     )
                     .child(label(
-                        "经你授权，AI 客户端可以通过 Rusth 在远程主机上执行命令并读取输出。",
+                        "经你授权，AI 客户端可以通过 Rusth 在远程主机上执行命令、读取输出、读取和上传文件。",
                         13.,
                         p.dim,
                     ))
@@ -731,7 +749,12 @@ impl Rusth {
                                 )),
                             )
                             .child(self.btn(cx, "配置指南", false, Self::show_agent_guide)),
-                    );
+                    )
+                    .child(row().justify_between().child(label(match self.prefs.mcp.mode {
+                        prefs::McpMode::Strict=>"严格模式".into(),
+                        prefs::McpMode::Standard=>"标准模式".into(),
+                        prefs::McpMode::Automation=>self.prefs.mcp.remaining().map_or_else(||"自动化已到期 · 标准模式".into(),|d|format!("自动化 · 剩余 {} 分钟",d.as_secs().div_ceil(60)))
+                    },12.,p.dim)).child(self.btn(cx,"权限设置",false,Self::show_mcp_settings)));
             }
             Popup::Settings => {
                 menu = menu.child(label("外观", 12., p.quiet).px(px(8.)).py(px(5.)));

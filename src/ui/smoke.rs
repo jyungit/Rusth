@@ -151,6 +151,26 @@ fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
         })
     ));
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    view.update(c, |app, c| app.show_mcp_settings(w, c));
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("mcp-permissions.png"))
+        .unwrap();
+    view.update(c, |app, c| {
+        if let Some(Modal::McpSettings(settings)) = &mut app.modal {
+            settings.mode = prefs::McpMode::Automation;
+        }
+        app.confirm(false, w, c);
+        assert!(!app.form_error.is_empty());
+        assert_eq!(app.prefs.mcp.mode, prefs::McpMode::Standard);
+    });
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("mcp-automation.png"))
+        .unwrap();
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
     check_fuzzy_access(view, w, c, root);
     click(w, c, 226., 189., MouseButton::Right, 1);
     assert!(matches!(view.read(c).popup, Some((Popup::Card(_), _))));

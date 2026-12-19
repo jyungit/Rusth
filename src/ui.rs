@@ -184,6 +184,8 @@ enum LoginTarget {
 }
 #[derive(Clone)]
 enum Modal {
+    McpSettings(Box<prefs::McpSettings>),
+    FileAccess(Box<mcp_settings::Consent>),
     Access(Box<mcp::Access>),
     EnableMcp(ConnectionInfo, Option<Id>),
     Form(Option<String>),
@@ -223,6 +225,7 @@ enum MenuAnchor {
 type Field = Entity<TextInput>;
 pub struct Rusth {
     mcp: Option<crate::agent::Server>,
+    peers: mcp::Peers,
     state: Arc<AppState>,
     tx: Sender<Msg>,
     prefs: Prefs,
@@ -312,7 +315,9 @@ impl Rusth {
                                                 || t.term.jump.is_some()
                                                 || (t.id == this.active
                                                     && t.agent.as_ref().is_some_and(|a| {
-                                                        a.locked() && a.output.running
+                                                        a.locked()
+                                                            && (a.output.running
+                                                                || a.transfer_changed())
                                                     }))
                                         })
                                 }
@@ -365,6 +370,7 @@ impl Rusth {
         });
         let mut app = Self {
             mcp: None,
+            peers: Default::default(),
             state,
             tx,
             p: theme::resolve(prefs.theme, w.appearance()),
@@ -443,6 +449,7 @@ mod agent_control;
 mod controls;
 mod files;
 mod mcp;
+mod mcp_settings;
 mod motion;
 use mcp::Launch;
 mod panels;

@@ -747,7 +747,12 @@ impl Rusth {
             }
             match key {
                 "escape" => self.cancel_modal(w, cx),
-                "enter" if !matches!(self.modal, Some(Modal::Access(_))) => {
+                "enter"
+                    if !matches!(
+                        self.modal,
+                        Some(Modal::Access(_) | Modal::FileAccess(_) | Modal::McpSettings(_))
+                    ) =>
+                {
                     self.confirm(false, w, cx)
                 }
                 "tab" if !self.fields.is_empty() => {

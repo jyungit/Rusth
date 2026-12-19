@@ -4,6 +4,74 @@ use crate::agent::Control;
 use sha2::{Digest, Sha256};
 use std::{env, fs};
 
+// Exercise the production named pipe against an actual agent PTY. The
+// synthetic bridge exists only in this isolated smoke-test profile.
+async fn verify_resume(root: PathBuf) -> anyhow::Result<()> {
+    use crate::agent_ipc::{self, Request};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::Value;
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+    async fn open(name: &str, key: &Ed25519KeyPair) -> std::io::Result<NamedPipeClient> {
+        let mut pipe = ClientOptions::new()
+            .security_qos_flags(0x10000)
+            .open(name)?;
+        agent_ipc::write(&mut pipe, &Request::Hello).await?;
+        let nonce = agent_ipc::read(&mut pipe).await?;
+        let session = key.public_key().as_ref().try_into().unwrap();
+        let proof = agent_ipc::Identity {
+            session,
+            client: None,
+            signature: key
+                .sign(&agent_ipc::challenge(&nonce, &session))
+                .as_ref()
+                .to_vec(),
+        };
+        agent_ipc::write(&mut pipe, &proof).await?;
+        Ok(pipe)
+    }
+    async fn call(pipe: &mut NamedPipeClient, req: Request) -> std::io::Result<Value> {
+        agent_ipc::write(pipe, &req).await?;
+        agent_ipc::read(pipe).await
+    }
+    let name = agent_ipc::pipe_name(&root)?;
+    let key = || {
+        let der = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap()
+    };
+    let identity = key();
+    let mut first = open(&name, &identity).await?;
+    let result = call(
+        &mut first,
+        Request::Access {
+            connection: "WSL Ubuntu".into(),
+            source: "Resume test".into(),
+            purpose: "Verify reconnect".into(),
+        },
+    )
+    .await?;
+    anyhow::ensure!(result["state"] == "ready", "initial grant {result}");
+    let command = call(
+        &mut first,
+        Request::Execute {
+            command: "echo RESUMED".into(),
+        },
+    )
+    .await?;
+    anyhow::ensure!(command["state"] == "running");
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut unrelated = open(&name, &key()).await?;
+    anyhow::ensure!(call(&mut unrelated, Request::Status).await?["state"] == "denied");
+    let mut second = open(&name, &identity).await?;
+    let status = call(&mut second, Request::Status).await?;
+    anyhow::ensure!(
+        status["command_id"] == command["command_id"] && status["output"] == "RESUMED\n",
+        "{status}"
+    );
+    anyhow::ensure!(call(&mut second, Request::Release).await?["state"] == "released");
+    Ok(())
+}
+
 struct Trial {
     root: PathBuf,
     user: String,
@@ -196,6 +264,7 @@ impl Rusth {
                             w.draw(c).clear(c);
                         }
                         let timeout = match step {
+                            125 | 128 | 129 => 55,
                             40 => 30,
                             11 | 13 if sampling => 20,
                             _ => 10,
@@ -263,7 +332,12 @@ impl Rusth {
                             step = match step {
                                 1 if trial.agent => 117,
                                 120 => 2,
-                                3 if trial.agent => 115,
+                                3 if trial.agent => 128,
+                                129 => 125,
+                                126 => 130,
+                                131 => 127,
+                                127 => 132,
+                                134 => 115,
                                 7 => 124,
                                 124 => 8,
                                 116 => 109,
@@ -335,10 +409,20 @@ impl Rusth {
                 self.confirm(!run.agent, w, c);
             }
             117 => {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                use ring::signature::{Ed25519KeyPair, KeyPair};
                 wait!(self.modal.is_none() && !self.connections.is_empty());
                 assert!(self.mcp.is_none());
+                let key = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+                let signer = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
+                self.prefs.mcp.client_key = Some(signer.public_key().as_ref().try_into().unwrap());
                 self.toggle_mcp(c);
                 assert!(self.mcp.is_some());
+                fs::write(
+                    run.root.join("client-test-key"),
+                    STANDARD.encode(key.as_ref()),
+                )
+                .unwrap();
                 fs::write(run.root.join("mcp-ready"), "ready").unwrap();
             }
             118 => {
@@ -374,6 +458,126 @@ impl Rusth {
                     t.unwrap().agent.as_ref().unwrap().parent,
                     self.sessions[0].id
                 );
+                let mut backup = self.connections[0].clone();
+                backup.id = uuid::Uuid::new_v4().to_string();
+                backup.name = "WSL Backup".into();
+                self.connections.push(backup);
+                let mut settings = self.prefs.mcp.clone();
+                settings.hosts = self
+                    .connections
+                    .iter()
+                    .map(prefs::TrustedHost::from)
+                    .collect();
+                settings.mode = prefs::McpMode::Automation;
+                settings.upload_dirs = vec![run.root.join("send")];
+                settings.download_dirs = vec![run.root.join("receive")];
+                self.save_mcp_settings(settings, w, c);
+                assert!(Prefs::load(&run.root).unwrap().mcp.remaining().is_some());
+                fs::write(run.root.join("automation-ready"), "").unwrap();
+            }
+            128 => {
+                wait!(run.root.join("check-folder").exists());
+                let Some(Modal::FileAccess(approval)) = &self.modal else {
+                    return (false, None, None);
+                };
+                wait!(approval
+                    .folder
+                    .as_ref()
+                    .is_some_and(|f| f.path == run.root.join("task") && !f.download));
+                self.checked = true;
+                key = Some("enter");
+                capture = Some("agent-file-approval");
+            }
+            129 => {
+                assert!(matches!(self.modal, Some(Modal::FileAccess(_))));
+                self.confirm(false, w, c);
+                assert_eq!(
+                    self.current()
+                        .unwrap()
+                        .agent
+                        .as_ref()
+                        .unwrap()
+                        .folders
+                        .len(),
+                    1
+                );
+            }
+            125 => {
+                wait!(run.root.join("automated").exists());
+                assert!(self
+                    .sessions
+                    .iter()
+                    .all(|s| s.agent.as_ref().is_none_or(|a| !a.locked())));
+                let other = self.connections.pop().unwrap();
+                let ids: Vec<_> = self
+                    .sessions
+                    .iter()
+                    .rev()
+                    .filter(|t| t.c.id == other.id)
+                    .map(|t| t.id)
+                    .collect();
+                for id in ids {
+                    self.close(id, w, c);
+                }
+                self.prefs.mcp = Default::default();
+                self.open_host_agent(self.connections[0].clone(), w, c);
+            }
+            126 => {
+                wait!(t.is_some_and(|s| s
+                    .agent
+                    .as_ref()
+                    .is_some_and(|a| a.control == Control::Waiting && a.output.ready)));
+                let root = run.root.clone();
+                self.state.runtime.spawn(async move {
+                    let result = verify_resume(root.clone()).await;
+                    fs::write(root.join("resume-result"), format!("{result:?}")).unwrap();
+                });
+            }
+            130 => {
+                let Ok(result) = fs::read_to_string(run.root.join("resume-result")) else {
+                    return (false, None, None);
+                };
+                assert_eq!(result, "Ok(())");
+                assert!(t.unwrap().agent.as_ref().unwrap().control == Control::Manual);
+                self.close(id, w, c);
+                self.open_host_agent(self.connections[0].clone(), w, c);
+            }
+            131 => {
+                wait!(t.is_some_and(|s| s
+                    .agent
+                    .as_ref()
+                    .is_some_and(|a| a.control == Control::Waiting)));
+                fs::write(run.root.join("manual-ready"), "").unwrap();
+            }
+            127 => {
+                wait!(run.root.join("manual-done").exists());
+                assert!(t.unwrap().agent.as_ref().unwrap().control == Control::Manual);
+                self.close(id, w, c);
+                self.prefs.mcp.mode = prefs::McpMode::Strict;
+                self.open_host_agent(self.connections[0].clone(), w, c);
+            }
+            132 => {
+                wait!(t.is_some_and(|s| s
+                    .agent
+                    .as_ref()
+                    .is_some_and(|a| a.control == Control::Waiting && a.output.ready)));
+                fs::write(run.root.join("strict-ready"), "").unwrap();
+            }
+            133 => {
+                let a = t.unwrap().agent.as_ref().unwrap();
+                wait!(
+                    a.control == Control::Pending
+                        && fs::read_to_string(run.root.join("strict-pair"))
+                            .is_ok_and(|pair| pair == a.pairing)
+                );
+                self.change_control(id, Control::Active, c);
+            }
+            134 => {
+                wait!(run.root.join("strict-done").exists());
+                assert!(t.unwrap().agent.as_ref().unwrap().control == Control::Manual);
+                self.close(id, w, c);
+                self.prefs.mcp.mode = prefs::McpMode::Standard;
+                self.select(self.sessions[1].id, w, c);
             }
             3 => {
                 wait!(prompt && idle && has("demo") && t.unwrap().path == run.home);

@@ -23,9 +23,37 @@ use tokio::{
 use uuid::Uuid;
 
 pub enum Event {
+    Identified(Peer),
     Request(Request, oneshot::Sender<Value>),
     Disconnected,
     ListenerFailed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Peer {
+    pub session: [u8; 32],
+    pub signer: Option<[u8; 32]>,
+}
+
+fn verify_identity(nonce: &[u8; 32], identity: agent_ipc::Identity) -> io::Result<Peer> {
+    use ring::signature::{UnparsedPublicKey, ED25519};
+    let message = agent_ipc::challenge(nonce, &identity.session);
+    let verify = |key: &[u8; 32], signature: &[u8]| {
+        UnparsedPublicKey::new(&ED25519, key)
+            .verify(&message, signature)
+            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))
+    };
+    verify(&identity.session, &identity.signature)?;
+    let signer = if let Some((key, proof)) = identity.client {
+        verify(&key, &proof)?;
+        Some(key)
+    } else {
+        None
+    };
+    Ok(Peer {
+        session: identity.session,
+        signer,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,7 +66,13 @@ pub enum Control {
     Stopped,
 }
 
+pub(crate) mod files;
+mod output;
+
 pub struct Agent {
+    transfer: Option<files::Transfer>,
+    file_job: Option<files::FileJob>,
+    pub folders: Vec<files::Folder>,
     pub parent: Id,
     pub control: Control,
     pub pairing: String,
@@ -51,6 +85,7 @@ pub struct Agent {
 
 #[derive(Clone, Copy)]
 pub struct Grant {
+    pub automated: bool,
     pub client: Uuid,
     pub expires: Option<Instant>,
 }
@@ -85,7 +120,7 @@ impl Server {
             loop {
                 tokio::select! {
                     _ = clients.join_next(), if !clients.is_empty() => (),
-                    connected = listener.connect(), if clients.len() < 8 => {
+                    connected = listener.connect(), if clients.len() < 32 => {
                         if connected.is_err() { break; }
                         let Ok(next) = opts.create(&name) else { break };
                         let pipe = std::mem::replace(&mut listener, next);
@@ -107,6 +142,8 @@ impl Server {
 const TAIL: usize = 32 * 1024;
 #[derive(Default)]
 pub struct Output {
+    archive: output::Archive,
+    command_id: Option<Uuid>,
     nonce: String,
     pub ready: bool,
     pub running: bool,
@@ -125,6 +162,7 @@ impl vte::Perform for Output {
         }
         match rest {
             [b"C"] if self.running => {
+                self.archive = output::Archive::default();
                 self.recording = true;
                 self.tail.clear();
                 self.truncated = false;
@@ -152,6 +190,7 @@ impl vte::Perform for Output {
         }
         let mut buf = [0; 4];
         let bytes = ch.encode_utf8(&mut buf).as_bytes();
+        self.archive.push(bytes);
         while self.tail.len() + bytes.len() > TAIL {
             self.truncated = true;
             self.tail.pop_front();
@@ -171,6 +210,9 @@ impl vte::Perform for Output {
 impl Agent {
     pub fn new(parent: Id, nonce: Uuid) -> Self {
         Self {
+            transfer: None,
+            file_job: None,
+            folders: Vec::new(),
             parent,
             control: Control::Waiting,
             pairing: Uuid::new_v4().simple().to_string()[..8].to_owned(),
@@ -193,6 +235,8 @@ impl Agent {
         }
     }
     pub fn end(&mut self, term: &mut Terminal, stop: bool) {
+        self.cancel_transfer();
+        self.folders.clear();
         self.grant = None;
         self.control = if stop {
             Control::Stopped
@@ -200,6 +244,8 @@ impl Agent {
             Control::Manual
         };
         self.output.tail.clear();
+        self.output.archive = output::Archive::default();
+        self.output.command_id = None;
         self.output.running = false;
         self.output.recording = false;
         term.read_only = false;
@@ -214,12 +260,16 @@ impl Agent {
             self.end(term, false);
         }
         if !self.locked() {
-            return json!({"error":"授权已结束"});
+            return json!({"error":"授权已结束","code":"session_ended"});
         }
         if matches!(request, Request::Connect) && self.control == Waiting {
+            self.started = Instant::now();
             self.control = Pending;
         }
-        if matches!(request, Request::Release) {
+        if matches!(request, Request::Release) && self.transfer_busy() {
+            return json!({"error":"文件传输尚未结束，请等待完成，或指定 force 取消并释放","code":"transfer_busy","transfer":self.transfer_status(),"can_release":false});
+        }
+        if matches!(request, Request::Release | Request::ForceRelease) {
             self.end(term, false);
             return json!({"state":"released"});
         }
@@ -238,27 +288,50 @@ impl Agent {
         if self.control != Active || !self.output.ready || !term.online {
             return json!({"error":"终端尚未授权、已暂停或未就绪"});
         }
+        let busy = self.transfer_busy();
+        if busy
+            && matches!(
+                request,
+                Request::Execute { .. } | Request::ExecuteScript { .. }
+            )
+        {
+            return json!({"error":"等待传输完成后再执行命令","code":"transfer_busy","transfer":self.transfer_status()});
+        }
+        let transfer = self.transfer_status();
         let out = &mut self.output;
         match request {
             Request::Access { .. } => return json!({"error":"已有授权，请先结束本次任务"}),
-            Request::Execute { command } => {
+            Request::GetOutput { offset, command_id } => return out.page(offset, command_id),
+            Request::Execute { .. } | Request::ExecuteScript { .. } => {
                 if out.running {
                     return json!({"error":"上一条命令尚未结束"});
                 }
-                if command.trim().is_empty()
-                    || command.len() > 4096
-                    || command.chars().any(char::is_control)
-                {
-                    return json!({"error":"仅接受不超过 4096 字节的单行命令，不允许控制字符"});
-                }
+                let (command, display) = match request {
+                    Request::Execute { command }
+                        if !command.trim().is_empty()
+                            && command.len() <= 4096
+                            && !command.chars().any(char::is_control) =>
+                    {
+                        (command.clone(), command)
+                    }
+                    Request::ExecuteScript { script } if agent_ipc::valid_script(&script) => (
+                        output::bash_script(&script),
+                        format!("Bash 脚本 · {} 行", script.lines().count()),
+                    ),
+                    _ => {
+                        return json!({"error":"单行命令限 4096 字节，多行脚本限 64 KiB，请检查控制字符"})
+                    }
+                };
                 if !term.agent_input(&format!("{command}\r")) {
                     return json!({"error":"终端已断开"});
                 }
-                self.command = command;
+                self.command = display;
                 self.started = Instant::now();
                 out.exit = None;
                 out.running = true;
                 out.tail.clear();
+                out.archive = output::Archive::default();
+                out.command_id = Some(Uuid::new_v4());
                 out.truncated = false;
                 // Also collect Bash syntax errors, for which PS0 is never emitted.
                 out.recording = true;
@@ -266,10 +339,14 @@ impl Agent {
             Request::Interrupt if !out.running || !term.agent_input("\x03") => {
                 return json!({"error":"没有可中断的命令"})
             }
-            _ => (),
+            Request::Status | Request::Connect | Request::Interrupt => (),
+            _ => return json!({"error":"当前状态不支持此操作"}),
         }
         json!({
-            "state": if out.running {"running"} else {"ready"},
+            "state": if out.running {"running"} else if busy {"transferring"} else {"ready"},
+            "command_id":out.command_id.map(|id|id.to_string()),
+            "transfer":transfer,
+            "can_release":!busy,
             "exit_code": out.exit,
             "output": String::from_utf8_lossy(out.tail.make_contiguous()),
             "truncated": out.truncated
@@ -294,15 +371,33 @@ async fn serve(
     client: Uuid,
     tx: &Sender<Msg>,
 ) -> io::Result<()> {
+    let mut first = true;
     loop {
         let request: Request = agent_ipc::read(&mut pipe).await?;
-        let release = matches!(request, Request::Release);
+        if first && matches!(request, Request::Hello) {
+            first = false;
+            let mut nonce = [0; 32];
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce)
+                .map_err(|_| io::Error::other("无法创建会话质询"))?;
+            agent_ipc::write(&mut pipe, &nonce).await?;
+            let proof = tokio::time::timeout(Duration::from_secs(5), agent_ipc::read(&mut pipe))
+                .await
+                .map_err(|_| io::ErrorKind::TimedOut)??;
+            let peer = verify_identity(&nonce, proof)?;
+            tx.try_send(Msg::Agent(id, client, Event::Identified(peer)))
+                .map_err(|_| io::ErrorKind::BrokenPipe)?;
+            continue;
+        }
+        first = false;
+        if matches!(request, Request::Hello) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let (reply, answer) = oneshot::channel();
         tx.try_send(Msg::Agent(id, client, Event::Request(request, reply)))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         let value = answer.await.map_err(|_| io::ErrorKind::BrokenPipe)?;
         agent_ipc::write(&mut pipe, &value).await?;
-        if release {
+        if value["state"] == "released" {
             return Ok(());
         }
     }
@@ -347,6 +442,29 @@ async fn run_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_session_proofs_are_bound_to_their_challenge() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let key = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
+        let client = Ed25519KeyPair::from_seed_unchecked(&[2; 32]).unwrap();
+        let session = key.public_key().as_ref().try_into().unwrap();
+        let signer = client.public_key().as_ref().try_into().unwrap();
+        let nonce = [3; 32];
+        let message = agent_ipc::challenge(&nonce, &session);
+        let proof = || agent_ipc::Identity {
+            session,
+            signature: key.sign(&message).as_ref().to_vec(),
+            client: Some((signer, client.sign(&message).as_ref().to_vec())),
+        };
+        assert_eq!(
+            verify_identity(&nonce, proof()).unwrap().signer,
+            Some(signer)
+        );
+        assert!(verify_identity(&[4; 32], proof()).is_err());
+        let mut bad = proof();
+        bad.client.as_mut().unwrap().1.clear();
+        assert!(verify_identity(&nonce, bad).is_err());
+    }
     fn fixture() -> (Agent, Terminal, mpsc::UnboundedReceiver<Input>) {
         let mut agent = Agent::new(1, Uuid::nil());
         let mut terminal = Terminal::new();
@@ -368,6 +486,7 @@ mod tests {
         let (mut agent, mut term, mut input) = fixture();
         agent.control = Control::Active;
         agent.grant = Some(Grant {
+            automated: false,
             client: Uuid::new_v4(),
             expires: Some(Instant::now()),
         });
@@ -422,11 +541,32 @@ mod tests {
         for b in data.as_bytes() {
             a.feed(&[*b]);
         }
+        let status = a.respond(&mut t, Request::Status);
+        let id = status["command_id"].as_str().unwrap().to_owned();
         assert_eq!(
-            a.respond(&mut t, Request::Status),
-            json!({"state":"ready","exit_code":42,"output":"中文\nmore","truncated":false})
+            status,
+            json!({"state":"ready","exit_code":42,"output":"中文\nmore","truncated":false,
+            "command_id":id,"can_release":true,"transfer":null})
         );
+        let page = a.respond(
+            &mut t,
+            Request::GetOutput {
+                offset: 6,
+                command_id: Some(id.clone()),
+            },
+        );
+        assert_eq!(page["output"], "\nmore");
         a.respond(&mut t, execute("next"));
+        assert_eq!(
+            a.respond(
+                &mut t,
+                Request::GetOutput {
+                    offset: 0,
+                    command_id: Some(id)
+                }
+            )["code"],
+            "command_changed"
+        );
         assert_eq!(a.respond(&mut t, Request::Status)["output"], "");
     }
 

@@ -1,17 +1,23 @@
 use super::{controls::*, *};
 use crate::agent::{Agent, Control};
 
-const CONNECT_PROMPT: &str =
-    "请通过 Rusth MCP 调用 rusth_connect，连接我在 Rusth 中打开的 Agent 终端。\
-把返回的配对码（pairing_id）发给我，等我在 Rusth 中允许连接后，用 rusth_status 确认状态。\
-本次只连接，等我给出任务再执行命令。如果找不到工具，请提醒我在 Rusth 连接库的 MCP 菜单中查看「配置指南」。\
-不要自行发起 SSH 连接，也不要向我索要密码或私钥。";
+fn connect_prompt(host: &ConnectionInfo, connections: &[ConnectionInfo]) -> String {
+    let target = [&host.name, &host.host].into_iter().find(|query| {
+        crate::agent_ipc::valid_text(query, 128)
+            && super::mcp::matches_manual_host(host, connections, query)
+    });
+    let call = match target {
+        Some(name) => format!("请通过 Rusth MCP 调用 rusth_request_access，connection 使用 {}，purpose 使用「连接我指定的主机，等待任务」。",serde_json::json!(name)),
+        None => "请通过 Rusth MCP 调用 rusth_connect，连接我手动打开的 Agent 终端。".into(),
+    };
+    format!("{call}仅在返回 pending_approval 时把配对码发给我，随后用 rusth_status 等待 ready。保留 session_id，等我给出任务再执行命令。不要自行建立 SSH 连接或索要凭据。")
+}
 
 pub(super) fn same_host(a: &ConnectionInfo, b: &ConnectionInfo) -> bool {
     a.id == b.id && a.host == b.host && a.port == b.port && a.username == b.username
 }
 
-fn codex_config(bridge: &str, profile: Option<&str>) -> String {
+pub(super) fn codex_config(bridge: &str, profile: Option<&str>) -> String {
     // JSON quoting also escapes backslashes in Windows paths for TOML basic strings.
     let mut config = format!(
         "[mcp_servers.rusth]\ncommand = {}\n",
@@ -118,8 +124,8 @@ impl Rusth {
                 "告诉 Agent「通过 Rusth 连接〈连接名称〉，查看主机名」。将〈连接名称〉替换为已保存的连接名、主机名或 IP 地址。若有多个匹配项，在授权窗口中选择。也可右键主机，选择「Agent 控制」复制连接提示词。",
             ))
             .child(step(
-                "3   核对配对码",
-                "确认 AI Agent 返回的配对码与 Rusth 显示的一致，再点击「允许操作」或「允许本次连接」。授权后，Agent 可以执行命令并读取输出。",
+                "3   查看授权状态",
+                "仅在收到授权提示时核对配对码和目标主机。标准模式下，右键开启控制后精确指定主机即可直接连接。可在「权限设置」管理可信主机、客户端和目录。",
             ))
     }
     fn focus_existing_agent(
@@ -131,13 +137,9 @@ impl Rusth {
         if let Some(existing) = self
             .sessions
             .iter()
-            .find(|t| t.agent.as_ref().is_some_and(Agent::locked))
+            .find(|t| same_host(&t.c, host) && t.agent.as_ref().is_some_and(Agent::locked))
         {
-            let same = same_host(&existing.c, host);
             self.select(existing.id, w, cx);
-            if !same {
-                self.note("已有 Agent 终端，请先接管或停止它，再为其他连接授权");
-            }
             return true;
         }
         false
@@ -241,13 +243,49 @@ impl Rusth {
             }
         }
     }
+    pub(super) fn suspend_automation(&mut self, id: Id) {
+        if self.prefs.mcp.remaining().is_none() {
+            return;
+        }
+        let Some(host) = self
+            .sessions
+            .iter()
+            .find(|s| {
+                s.agent
+                    .as_ref()
+                    .is_some_and(|a| (s.id == id || a.parent == id) && a.locked())
+                    || s.id == id && s.open_agent_on_connect.is_some()
+            })
+            .map(|s| &s.c)
+        else {
+            return;
+        };
+        if self.prefs.mcp.visible(host) && !self.prefs.mcp.suspended.contains(&host.id) {
+            self.prefs.mcp.suspended.push(host.id.clone());
+            self.store();
+            self.note("已暂停此主机的自动授权。可在 MCP 权限设置中重新启用。");
+        }
+    }
     pub(super) fn change_control(&mut self, id: Id, control: Control, cx: &mut Context<Self>) {
+        if matches!(control, Control::Manual | Control::Stopped) {
+            self.suspend_automation(id);
+        }
         let Some(t) = self.tab(id) else { return };
         let Some(a) = &mut t.agent else { return };
         use Control::*;
         match (a.control, control) {
-            (Pending | Paused, Active) if t.term.online && a.output.ready => a.control = Active,
-            (Active, Paused) => a.control = Paused,
+            (Pending, Active) if a.started.elapsed() >= Duration::from_secs(120) => {
+                a.end(&mut t.term, false)
+            }
+            (Pending | Paused, Active)
+                if t.term.online && a.output.ready && a.grant.is_some_and(|g| !g.expired()) =>
+            {
+                a.control = Active
+            }
+            (Active, Paused) => {
+                a.cancel_transfer();
+                a.control = Paused;
+            }
             (_, Manual) if a.locked() => a.end(&mut t.term, false),
             (_, Stopped) => a.end(&mut t.term, a.parent != id),
             _ => return,
@@ -267,13 +305,40 @@ impl Rusth {
             ),
             Manual => ("手动控制 · Agent 授权已结束".into(), p.dim),
             _ if !a.output.ready => ("正在启动 Bash 终端…".into(), p.info),
-            Waiting => ("等待 AI Agent连接".into(), p.info),
+            Waiting if self.prefs.mcp.mode == prefs::McpMode::Strict => {
+                ("等待 Agent 连接 · 需核对配对码".into(), p.info)
+            }
+            Waiting => (
+                "等待 Agent 连接 · 精确匹配此主机的申请将直接授权".into(),
+                p.info,
+            ),
             Pending => (
-                format!("核对配对码 {} · 允许执行命令并读取输出", a.pairing),
+                format!(
+                    "核对配对码 {} · 允许执行命令、读取输出、读取和上传文件",
+                    a.pairing
+                ),
                 p.warn,
             ),
             Paused if a.output.running => ("已暂停后续命令 · 当前命令仍在运行".into(), p.warn),
             Paused => ("已暂停 · 暂不向 Agent 返回输出".into(), p.warn),
+            Active if a.grant.is_some_and(|g| self.peers.disconnected(g.client)) => {
+                ("连接中断 · 等待同一客户端恢复".into(), p.warn)
+            }
+            Active if a.transfer_busy() => {
+                let job = a.transfer_status().unwrap();
+                let state = match job["state"].as_str() {
+                    Some("pending_approval") => "等待文件授权",
+                    Some("downloading") => "下载中",
+                    _ => "上传中",
+                };
+                let total = job["total"].as_u64().unwrap_or(0);
+                let done = job["transferred"].as_u64().unwrap_or(0);
+                let progress = done
+                    .saturating_mul(100)
+                    .checked_div(total)
+                    .map_or_else(|| state.into(), |percent| format!("{state} · {percent}%"));
+                (progress, p.accent)
+            }
             Active if a.output.running => (
                 format!("执行中 · {} 秒", a.started.elapsed().as_secs()),
                 p.accent,
@@ -303,12 +368,21 @@ impl Rusth {
             .child(label("Agent", 13., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(label(status, 12., color).min_w_0().truncate());
         if a.control == Waiting && a.output.ready {
-            bar = bar.child(self.btn(cx, "复制连接提示词", false, |a, _, c| {
-                c.write_to_clipboard(ClipboardItem::new_string(CONNECT_PROMPT.into()));
+            let prompt = connect_prompt(&t.c, &self.connections);
+            bar = bar.child(self.btn(cx, "复制连接提示词", false, move |a, _, c| {
+                c.write_to_clipboard(ClipboardItem::new_string(prompt.clone()));
                 a.note("已复制连接提示词，请粘贴到 AI Agent 对话中");
             }));
         }
-        if matches!(a.control, Active | Paused) && !a.command.is_empty() {
+        if a.transfer_busy() && a.control == Active {
+            bar =
+                bar.child(spacer())
+                    .child(self.btn(cx, "取消传输", false, move |app, _, _| {
+                        if let Some(agent) = app.tab(id).and_then(|t| t.agent.as_mut()) {
+                            agent.cancel_transfer();
+                        }
+                    }));
+        } else if matches!(a.control, Active | Paused) && !a.command.is_empty() {
             bar = bar.child(
                 label(a.command.clone(), 12., p.dim)
                     .font_family("Consolas")
