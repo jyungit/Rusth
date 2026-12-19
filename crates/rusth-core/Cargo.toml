@@ -10,7 +10,7 @@ description = "SSH, SFTP, host verification and connection storage for Rusth"
 
 [dependencies]
 base64 = "0.22"
-dirs = "6"
+dirs = "7"
 russh = { version = "0.65", default-features = false, features = ["flate2", "ring", "rsa"] }
 russh-sftp = { workspace = true }
 serde = { version = "1", features = ["derive"] }
