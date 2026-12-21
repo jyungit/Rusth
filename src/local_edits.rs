@@ -1,6 +1,9 @@
 use crate::{string_error, AppState};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use rusth_core::sftp::{self, FileDigest, SftpSession};
+use rusth_core::{
+    sftp::{self, CancelFlag, FileDigest, SftpSession},
+    CoreError, TransferProgress,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -303,33 +306,52 @@ impl LocalEdit {
         LocalEditState::Ready
     }
 
+    async fn needs_refresh(&mut self, sftp: &SftpSession) -> bool {
+        let mut state = self.check().await;
+        if state == LocalEditState::Checking {
+            // An editor that just saved may need a second stable observation.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            state = self.check().await;
+        }
+        match state {
+            LocalEditState::Unavailable => true,
+            LocalEditState::Ready if !self.dirty => {
+                let now = remote_stamp(sftp, &self.metadata.target).await;
+                !copy_is_current(self.metadata.remote, now)
+            }
+            // Never overwrite unsent changes or a copy still being written.
+            _ => false,
+        }
+    }
+
     /// Downloads the server's current contents over a copy that has no local
     /// edits, so opening a file a second time shows what the file is now rather
     /// than what it was when it was first opened. The new bytes are staged
     /// first: an interrupted download leaves the old copy readable instead of
     /// opening half a file.
-    async fn refresh(&mut self, sftp: &SftpSession) -> Result<(), String> {
+    async fn refresh(
+        &mut self,
+        sftp: &SftpSession,
+        cancel: &CancelFlag,
+        progress: impl FnMut(TransferProgress) + Send,
+    ) -> rusth_core::Result<()> {
         fs::create_dir_all(self.directory.join("file"))
             .await
-            .map_err(local_error)?;
+            .map_err(copy_error)?;
         let staged = self
             .local_path
             .with_file_name(format!(".rusth-refresh-{}", uuid::Uuid::new_v4()));
         let result = async {
-            sftp::download(sftp, &self.metadata.target, &staged, false, |_| {})
-                .await
-                .map_err(string_error)?;
-            let digest = sftp::file_digest(fs::File::open(&staged).await.map_err(local_error)?)
-                .await
-                .map_err(local_error)?;
-            let stamp = FileStamp::read(&staged).map_err(local_error)?;
-            let remote = remote_stamp(sftp, &self.metadata.target).await;
+            let (digest, stamp, remote) =
+                download_copy(sftp, &self.metadata.target, &staged, cancel, progress).await?;
             fs::rename(&staged, &self.local_path)
                 .await
-                .map_err(local_error)?;
+                .map_err(copy_error)?;
             self.metadata.baseline = digest;
             self.metadata.remote = remote;
-            self.metadata.save(&self.directory)?;
+            self.metadata
+                .save(&self.directory)
+                .map_err(CoreError::Channel)?;
             self.checked_stamp = Some(stamp);
             self.observed_stamp = Some(stamp);
             self.dirty = false;
@@ -388,111 +410,115 @@ fn local_name(name: &str) -> String {
     }
 }
 
-pub async fn open_remote_locally(
-    state: &AppState,
-    session_id: String,
-    remote_path: String,
-    choose_application: Option<bool>,
-) -> Result<(), String> {
-    let choose_application = choose_application.unwrap_or_default();
-    #[cfg(not(windows))]
-    if choose_application {
-        return Err("当前系统不支持选择打开方式。".into());
+fn copy_error(error: std::io::Error) -> CoreError {
+    CoreError::Channel(local_error(error))
+}
+
+fn check_open(cancel: &CancelFlag) -> rusth_core::Result<()> {
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(CoreError::Cancelled);
     }
+    Ok(())
+}
+
+// Only interrupt read-only work. Once a copy is renamed its metadata must
+// be committed too, even if the user cancels before the program launches.
+async fn read_for_open<T>(
+    cancel: &CancelFlag,
+    read: impl std::future::Future<Output = T>,
+) -> rusth_core::Result<T> {
+    tokio::select! {
+        biased;
+        _ = sftp::wait_for_cancel(cancel) => Err(CoreError::Cancelled),
+        value = read => Ok(value),
+    }
+}
+
+async fn download_copy(
+    sftp: &SftpSession,
+    target: &str,
+    path: &Path,
+    cancel: &CancelFlag,
+    progress: impl FnMut(TransferProgress) + Send,
+) -> rusth_core::Result<(FileDigest, FileStamp, RemoteStamp)> {
+    let digest = sftp::download_with_digest(sftp, target, path, cancel, progress).await?;
+    let stamp = FileStamp::read(path).map_err(copy_error)?;
+    let remote = read_for_open(cancel, remote_stamp(sftp, target)).await?;
+    check_open(cancel)?;
+    Ok((digest, stamp, remote))
+}
+
+pub async fn open_remote_locally(
+    edits: &LocalEdits,
+    session_id: &str,
+    sftp: &SftpSession,
+    remote_path: String,
+    cancel: &CancelFlag,
+    progress: impl FnMut(TransferProgress) + Send,
+    launch: impl AsyncFnOnce(PathBuf) -> rusth_core::Result<()>,
+) -> rusth_core::Result<()> {
+    check_open(cancel)?;
     let name = remote_name(&remote_path);
     if matches!(name, "" | "." | "..") || !remote_path.starts_with('/') {
-        return Err("请选择远程文件。".into());
+        return Err(CoreError::Channel("请选择远程文件。".into()));
     }
-    let sftp = state
-        .sessions
-        .get(&session_id)
+    let workspace = edits
+        .workspace(session_id)
         .await
-        .map_err(string_error)?
-        .sftp;
-    let workspace = state.local_edits.workspace(&session_id).await?;
+        .map_err(CoreError::Channel)?;
     // Claimed before the slot is taken, so a poll that finds the slot locked
     // can tell an open in flight from an upload, and stays quiet about it.
     let _opening = workspace.claim_open(&remote_path);
-    let slot = workspace
-        .slots()
+    let slot = read_for_open(cancel, workspace.slots())
         .await?
+        .map_err(CoreError::Channel)?
         .lock()
         .await
         .entry(remote_path.clone())
         .or_default()
         .clone();
-    let mut edit = slot.lock().await;
+    let mut edit = read_for_open(cancel, slot.lock()).await?;
     if let Some(existing) = edit.as_mut() {
-        // A copy with unsent edits is the user's own work — opening the file
-        // again must not overwrite it with whatever the server has. A clean
-        // copy is disposable, so it is replaced by the current remote contents.
-        let mut state = existing.check().await;
-        if state == LocalEditState::Checking {
-            // An editor that saved a moment ago only needs one more stable
-            // observation; making the user retry would punish them for saving.
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            state = existing.check().await;
+        if read_for_open(cancel, existing.needs_refresh(sftp)).await? {
+            existing.refresh(sftp, cancel, progress).await?;
         }
-        let holds_local_work =
-            state == LocalEditState::Checking || (state == LocalEditState::Ready && existing.dirty);
-        // Only a copy that is actually on disk and still matches the server's
-        // own size and modification time may be opened without re-downloading.
-        let matches_server = state == LocalEditState::Ready
-            && copy_is_current(
-                existing.metadata.remote,
-                remote_stamp(&sftp, &existing.metadata.target).await,
-            );
-        if !holds_local_work && !matches_server {
-            existing.refresh(&sftp).await?;
-        }
-        return launch(existing.local_path.clone(), choose_application).await;
+        check_open(cancel)?;
+        return launch(existing.local_path.clone()).await;
     }
 
-    let target = sftp
-        .canonicalize(remote_path.as_str())
-        .await
-        .map_err(|error| error.to_string())?
+    let target = read_for_open(cancel, sftp.canonicalize(remote_path.as_str()))
+        .await??
         .to_string();
-    if !sftp
-        .metadata(target.as_str())
-        .await
-        .map_err(|error| error.to_string())?
-        .file_type()
-        .is_file()
-    {
-        return Err("请选择普通文件。".into());
+    let attrs = read_for_open(cancel, sftp.metadata(target.as_str())).await??;
+    if !attrs.file_type().is_file() {
+        return Err(CoreError::Channel("请选择普通文件。".into()));
     }
     fs::create_dir_all(&workspace.root)
         .await
-        .map_err(local_error)?;
+        .map_err(copy_error)?;
     let staged = tempfile::Builder::new()
         .prefix(".rusth-edit-")
         .tempdir_in(&workspace.root)
-        .map_err(local_error)?;
+        .map_err(copy_error)?;
     fs::create_dir(staged.path().join("file"))
         .await
-        .map_err(local_error)?;
+        .map_err(copy_error)?;
     let filename = local_name(name);
     let local_path = staged.path().join("file").join(&filename);
-    sftp::download(&sftp, &target, &local_path, false, |_| {})
-        .await
-        .map_err(string_error)?;
-    let stamp = FileStamp::read(&local_path).map_err(local_error)?;
-    let baseline = sftp::file_digest(fs::File::open(&local_path).await.map_err(local_error)?)
-        .await
-        .map_err(local_error)?;
-    let remote = remote_stamp(&sftp, &target).await;
+    let (baseline, stamp, remote) =
+        download_copy(sftp, &target, &local_path, cancel, progress).await?;
     let metadata = EditMetadata {
         remote_path,
         target,
         baseline,
         remote,
     };
-    metadata.save(staged.path())?;
+    metadata.save(staged.path()).map_err(CoreError::Channel)?;
+    check_open(cancel)?;
     let directory = workspace.root.join(uuid::Uuid::new_v4().to_string());
     fs::rename(staged.path(), &directory)
         .await
-        .map_err(local_error)?;
+        .map_err(copy_error)?;
     let local_path = directory.join("file").join(filename);
     *edit = Some(LocalEdit {
         directory,
@@ -502,7 +528,8 @@ pub async fn open_remote_locally(
         observed_stamp: Some(stamp),
         dirty: false,
     });
-    launch(local_path, choose_application).await
+    check_open(cancel)?;
+    launch(local_path).await
 }
 
 pub async fn list_local_edits(
@@ -663,7 +690,11 @@ fn local_error(error: std::io::Error) -> String {
     format!("无法访问本地副本：{error}")
 }
 
-async fn launch(path: PathBuf, choose_application: bool) -> Result<(), String> {
+pub async fn launch(path: PathBuf, choose_application: bool) -> Result<(), String> {
+    #[cfg(not(windows))]
+    if choose_application {
+        return Err("当前系统不支持选择打开方式。".into());
+    }
     tokio::task::spawn_blocking(move || open_with_desktop(&path, choose_application))
         .await
         .map_err(|error| error.to_string())?

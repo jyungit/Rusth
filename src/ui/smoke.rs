@@ -274,6 +274,113 @@ fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
     assert_eq!(snapshot(true, w, c), (narrow, outline, right));
 }
 
+async fn check_open_cancellation(
+    view: &Entity<Rusth>,
+    cx: &mut AsyncWindowContext,
+    root: &std::path::Path,
+) {
+    let file = std::fs::File::options()
+        .write(true)
+        .open(root.join("remote/missing/one.txt"))
+        .unwrap();
+    let mut original = None;
+    for keyboard in [true, false] {
+        if !keyboard {
+            // Seed a clean copy without launching an external editor. The
+            // second double-click must refresh it and preserve it on cancel.
+            file.set_len(4).unwrap();
+            let (state, id) = cx
+                .update(|_, c| {
+                    let app = view.read(c);
+                    (app.state.clone(), app.active.to_string())
+                })
+                .unwrap();
+            original = state
+                .runtime
+                .clone()
+                .spawn(async move {
+                    let ssh = state.sessions.get(&id).await.unwrap();
+                    let mut copy = None;
+                    crate::local_edits::open_remote_locally(
+                        &state.local_edits,
+                        &id,
+                        &ssh.sftp,
+                        "/missing/one.txt".into(),
+                        &sftp::new_cancel_flag(),
+                        |_| {},
+                        async |path| {
+                            copy = Some(path);
+                            Ok(())
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    copy
+                })
+                .await
+                .unwrap();
+            file.set_len(64 * 1024 * 1024).unwrap();
+        }
+        cx.update(|w, c| {
+            click(w, c, 755., 163., MouseButton::Left, 2);
+            let job = view.read(c).current().unwrap().job.as_ref().unwrap();
+            assert!(matches!(&job.op, Job::Open(path, false) if path == "/missing/one.txt"));
+            assert!(job.cancellable);
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut cancelled = false;
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(20))
+                .await;
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for open progress or cancellation"
+            );
+            let finished = cx
+                .update(|w, c| {
+                    let t = view.read(c).current().unwrap();
+                    let Some(job) = &t.job else {
+                        assert!(
+                            cancelled && matches!(t.tasks[0].result, Ok(Completion::Cancelled(_)))
+                        );
+                        assert!(t.edits.is_empty());
+                        return true;
+                    };
+                    if !cancelled && matches!(job.percent, Some(1..=99)) {
+                        assert!(job.status.contains("64.0 MB"));
+                        w.draw(c).clear(c);
+                        if keyboard {
+                            w.render_to_image()
+                                .unwrap()
+                                .save(root.join("open-progress.png"))
+                                .unwrap();
+                            w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+                        } else {
+                            click(w, c, 935., 561., MouseButton::Left, 1);
+                        }
+                        let job = view.read(c).current().unwrap().job.as_ref().unwrap();
+                        assert!(job.cancel.load(Ordering::Acquire));
+                        cancelled = true;
+                    }
+                    false
+                })
+                .unwrap();
+            if finished {
+                break;
+            }
+        }
+    }
+    let copy = original.unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), b"test");
+    assert_eq!(
+        std::fs::read_dir(copy.parent().unwrap()).unwrap().count(),
+        1
+    );
+    file.set_len(4).unwrap();
+}
+
 fn check_context_menus(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
     click(w, c, 910., 510., MouseButton::Left, 1);
     for (x, y, index) in [(755., 219., 2), (890., 163., 0)] {
@@ -424,6 +531,9 @@ impl Rusth {
         cx.spawn_in(w, async move |weak, cx| {
             for step in 0..=57 {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
+                if step == 57 {
+                    check_open_cancellation(&weak.upgrade().unwrap(), cx, &path).await;
+                }
                 cx.update(|w, c| {
                     w.draw(c).clear(c);
                     if step == 2 {
@@ -671,6 +781,8 @@ impl Rusth {
                                 for file in ["one.txt", "two.txt", "three.txt"] {
                                     std::fs::write(path.join("remote/missing").join(file),b"test").unwrap();
                                 }
+                                std::fs::File::options().write(true).open(path.join("remote/missing/one.txt")).unwrap()
+                                    .set_len(64 * 1024 * 1024).unwrap();
                             }
                             50 => {
                                 assert_eq!(a.current().unwrap().path, "/missing");

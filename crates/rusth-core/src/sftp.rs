@@ -24,6 +24,13 @@ fn cancel_requested(cancel: &CancelFlag) -> bool {
     cancel.load(Ordering::Relaxed)
 }
 
+/// Also notice cancellation while a read is waiting on a slow server.
+pub async fn wait_for_cancel(cancel: &CancelFlag) {
+    while !cancel_requested(cancel) {
+        tokio::time::sleep(Duration::from_millis(75)).await;
+    }
+}
+
 fn timestamp(time: std::time::SystemTime) -> String {
     format!(
         "unix:{}",
@@ -598,8 +605,50 @@ pub async fn download_cancellable(
     cancel: &CancelFlag,
     progress: impl Fn(TransferProgress) + Send + Sync + 'static,
 ) -> Result<()> {
+    download_inner(sftp, remote_path, local_path, overwrite, cancel, |p, _| {
+        progress(p)
+    })
+    .await
+}
+
+/// Record the original contents for local editing without a second full read.
+pub async fn download_with_digest(
+    sftp: &SftpSession,
+    remote_path: &str,
+    local_path: &Path,
+    cancel: &CancelFlag,
+    mut progress: impl FnMut(TransferProgress) + Send,
+) -> Result<FileDigest> {
+    let mut digest = Sha256::new();
+    download_inner(sftp, remote_path, local_path, false, cancel, |p, bytes| {
+        digest.update(bytes);
+        progress(p);
+    })
+    .await?;
+    Ok(digest.finalize().into())
+}
+
+async fn download_inner(
+    sftp: &SftpSession,
+    remote_path: &str,
+    local_path: &Path,
+    overwrite: bool,
+    cancel: &CancelFlag,
+    mut progress: impl FnMut(TransferProgress, &[u8]) + Send,
+) -> Result<()> {
+    if cancel_requested(cancel) {
+        return Err(CoreError::Cancelled);
+    }
     check_download_target(local_path, false, overwrite).await?;
-    let expected_size = sftp.metadata(remote_path).await?.size;
+    let cancelled = wait_for_cancel(cancel);
+    tokio::pin!(cancelled);
+    let expected_size = tokio::select! {
+        attrs = sftp.metadata(remote_path) => attrs?.size,
+        _ = &mut cancelled => return Err(CoreError::Cancelled),
+    };
+    if cancel_requested(cancel) {
+        return Err(CoreError::Cancelled);
+    }
     let mut source = sftp.open(remote_path).await?;
     let transfer_id = uuid::Uuid::new_v4().to_string();
     let file_name = remote_path.rsplit('/').next().unwrap_or_default();
@@ -618,19 +667,26 @@ pub async fn download_cancellable(
         if cancel_requested(cancel) {
             return Err(CoreError::Cancelled);
         }
-        let count = source.read(&mut buffer).await?;
+        // The file owns the handle and sends CLOSE on drop, even during a read.
+        let count = tokio::select! {
+            result = source.read(&mut buffer) => result?,
+            _ = &mut cancelled => return Err(CoreError::Cancelled),
+        };
         if count == 0 {
             break;
         }
         destination.write_all(&buffer[..count]).await?;
         transferred += count as u64;
-        progress(TransferProgress {
-            transfer_id: transfer_id.clone(),
-            kind: TransferKind::Download,
-            file_name: file_name.to_owned(),
-            transferred,
-            total: expected_size.unwrap_or(0),
-        });
+        progress(
+            TransferProgress {
+                transfer_id: transfer_id.clone(),
+                kind: TransferKind::Download,
+                file_name: file_name.to_owned(),
+                transferred,
+                total: expected_size.unwrap_or(0),
+            },
+            &buffer[..count],
+        );
     }
     if expected_size.is_some_and(|size| transferred != size) {
         return Err(CoreError::Channel(

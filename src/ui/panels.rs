@@ -843,7 +843,7 @@ impl Rusth {
                                 v.child(busy_icon(p, cx))
                             })
                             .child(label(text, 12., p.text).flex_1().min_w_0().truncate())
-                            .when(job.op.cancellable() && !cancelling, |v| {
+                            .when(job.cancellable && !cancelling, |v| {
                                 v.child(self.ib(cx, "取消操作", "x", false, move |_, _, _| {
                                     flag.store(true, Ordering::Release)
                                 }))
@@ -1395,7 +1395,7 @@ impl Rusth {
             }
             "escape" => {
                 if let Some(job) = &t.job {
-                    if job.op.cancellable() {
+                    if job.cancellable {
                         job.cancel.store(true, Ordering::Release)
                     }
                 } else {
@@ -1405,19 +1405,4 @@ impl Rusth {
             _ => (),
         }
     }
-}
-fn format_size(n: u64) -> String {
-    if n < 1024 {
-        return format!("{n} B");
-    }
-    let mut x = n as f64;
-    let mut u = "KB";
-    for unit in ["KB", "MB", "GB", "TB"] {
-        x /= 1024.;
-        u = unit;
-        if x < 1024. {
-            break;
-        }
-    }
-    format!("{x:.1} {u}")
 }

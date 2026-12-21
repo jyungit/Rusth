@@ -3,7 +3,7 @@ use crate::{
     input::TextInput,
     local_edits::PendingLocalEdit,
     prefs::{self, Prefs},
-    service::{AppState, Completion, Id, Inspection, Job, Msg},
+    service::{format_size, AppState, Completion, Id, Inspection, Job, Msg},
     terminal::Terminal,
 };
 use async_channel::Sender;
@@ -33,6 +33,7 @@ struct RunningJob {
     started: chrono::DateTime<chrono::Local>,
     op: Job,
     cancel: sftp::CancelFlag,
+    cancellable: bool,
     status: String,
     percent: Option<u64>,
     flow: Option<(motion::Flow, Instant)>,

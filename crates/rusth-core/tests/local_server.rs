@@ -184,6 +184,10 @@ struct TestSftp {
     finished_directories: HashSet<String>,
     modes: HashMap<PathBuf, u32>,
     fail_read_at: Option<u64>,
+    stall_read: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
 }
 
 impl TestSftp {
@@ -193,6 +197,7 @@ impl TestSftp {
             finished_directories: HashSet::new(),
             modes: HashMap::new(),
             fail_read_at: None,
+            stall_read: None,
         }
     }
 
@@ -297,6 +302,10 @@ impl Stringr for TestSftp {
         offset: u64,
         len: u32,
     ) -> Result<Data, Self::Error> {
+        if let Some((started, resume)) = self.stall_read.take() {
+            let _ = started.send(());
+            let _ = resume.await;
+        }
         if self.fail_read_at.is_some_and(|limit| offset >= limit) {
             return Err(StatusCode::Failure);
         }
@@ -1132,6 +1141,79 @@ async fn sftp_over_pipe_with(handler: TestSftp) -> russh_sftp::client::SftpSessi
     let (client, server) = tokio::io::duplex(64 * 1024);
     tokio::spawn(russh_sftp::server::run(server, handler));
     russh_sftp::client::SftpSession::new(client).await.unwrap()
+}
+
+#[tokio::test]
+async fn open_cancellation_does_not_wait_for_a_stalled_read() {
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(remote.path().join("data.bin"), b"test").unwrap();
+    let mut handler = TestSftp::new(remote.path().into());
+    let (started, reading) = tokio::sync::oneshot::channel();
+    let (resume, stalled) = tokio::sync::oneshot::channel();
+    handler.stall_read = Some((started, stalled));
+    let session = sftp_over_pipe_with(handler).await;
+    let cancel = sftp::new_cancel_flag();
+    let copy = local.path().join("data.bin");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let (result, ()) = tokio::join!(
+            sftp::download_with_digest(&session, "/data.bin", &copy, &cancel, |_| panic!(
+                "no data yet"
+            )),
+            async {
+                reading.await.unwrap();
+                cancel.store(true, std::sync::atomic::Ordering::Release);
+            }
+        );
+        result
+    })
+    .await
+    .expect("a stalled read must not block cancellation");
+    assert!(matches!(result, Err(CoreError::Cancelled)));
+    assert_eq!(std::fs::read_dir(local.path()).unwrap().count(), 0);
+    resume.send(()).unwrap();
+    assert_eq!(session.metadata("/data.bin").await.unwrap().size, Some(4));
+}
+
+#[tokio::test]
+async fn opening_a_file_reports_bytes_and_can_be_cancelled_then_retried() {
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let bytes = (0..200_003).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+    std::fs::write(remote.path().join("data.bin"), &bytes).unwrap();
+    let session = sftp_over_pipe(remote.path()).await;
+    let copy = local.path().join("data.bin");
+    let total = bytes.len() as u64;
+
+    for cancel_at_end in [false, true] {
+        let cancel = sftp::new_cancel_flag();
+        let result = sftp::download_with_digest(&session, "/data.bin", &copy, &cancel, |p| {
+            assert_eq!(p.total, total);
+            if !cancel_at_end || p.transferred == total {
+                cancel.store(true, std::sync::atomic::Ordering::Release);
+            }
+        })
+        .await;
+        assert!(matches!(result, Err(CoreError::Cancelled)));
+        assert_eq!(std::fs::read_dir(local.path()).unwrap().count(), 0);
+    }
+
+    let mut received = 0;
+    let digest = sftp::download_with_digest(
+        &session,
+        "/data.bin",
+        &copy,
+        &sftp::new_cancel_flag(),
+        |p| {
+            assert!(p.transferred > received && p.transferred <= total);
+            received = p.transferred;
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(received, total);
+    assert_eq!(digest, sftp::file_digest(bytes.as_slice()).await.unwrap());
+    assert_eq!(std::fs::read(copy).unwrap(), bytes);
 }
 
 #[tokio::test]

@@ -53,6 +53,7 @@ pub enum Msg {
     ShellPath(Id, u64, Option<String>),
     Edits(Id, Vec<PendingLocalEdit>),
     Progress(Id, String, Option<u64>),
+    OpenReady(Id, tokio::sync::oneshot::Sender<()>),
     Done(Id, Result<Completion, String>),
     Inspected(Id, u64, Result<Inspection, String>),
     Transfer(Id, Job),
@@ -111,7 +112,10 @@ impl Job {
         format!("{verb} {}…", path.rsplit('/').next().unwrap_or(path))
     }
     pub fn cancellable(&self) -> bool {
-        matches!(self, Self::Upload(_) | Self::Download(_) | Self::Delete(..))
+        matches!(
+            self,
+            Self::Upload(_) | Self::Download(_) | Self::Delete(..) | Self::Open(..)
+        )
     }
 }
 pub fn spec(c: &ConnectionInfo, secret: Option<String>) -> ConnectionInput {
@@ -202,11 +206,7 @@ impl AppState {
             );
             let ssh = tokio::select! {
                 result = connecting => result?,
-                _ = async {
-                    while !cancel.load(Ordering::Acquire) {
-                        tokio::time::sleep(std::time::Duration::from_millis(75)).await;
-                    }
-                } => return Ok(()),
+                _ = sftp::wait_for_cancel(&cancel) => return Ok(()),
             };
             if cancel.load(Ordering::Acquire) {
                 let _ = ssh.disconnect().await;
@@ -307,8 +307,9 @@ impl AppState {
         let key = id.to_string();
         let ssh = self.sessions.get(&key).await?;
         let s = &ssh.sftp;
+        let updates = tx.clone();
         let progress = move |label: String, percent| {
-            let _ = tx.try_send(Msg::Progress(id, label, percent));
+            let _ = updates.try_send(Msg::Progress(id, label, percent));
         };
         Ok(Completion::Finished(match op {
             Job::Mkdir(path) => {
@@ -399,9 +400,51 @@ impl AppState {
                 }
             }
             Job::Open(path, choose) => {
-                local_edits::open_remote_locally(self, key, path, Some(choose))
-                    .await
-                    .map_err(anyhow::Error::msg)?;
+                let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+                let mut last_update: Option<Instant> = None;
+                let result = local_edits::open_remote_locally(
+                    &self.local_edits,
+                    &key,
+                    s,
+                    path,
+                    &cancel,
+                    |p| {
+                        if p.transferred != p.total
+                            && last_update.is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+                        {
+                            return;
+                        }
+                        last_update = Some(Instant::now());
+                        let done = format_size(p.transferred);
+                        if p.total > 0 {
+                            let value = percent(p.transferred, p.total);
+                            progress(
+                                format!(
+                                    "正在打开 {value}% · {done} / {}  {name}",
+                                    format_size(p.total)
+                                ),
+                                Some(value),
+                            );
+                        } else {
+                            progress(format!("已下载 {done} · {name}"), None);
+                        }
+                    },
+                    async move |path| {
+                        // The UI resolves any last cancel click before handing off to Windows.
+                        let (ready, proceed) = tokio::sync::oneshot::channel();
+                        tx.try_send(Msg::OpenReady(id, ready))
+                            .map_err(|_| CoreError::Cancelled)?;
+                        proceed.await.map_err(|_| CoreError::Cancelled)?;
+                        local_edits::launch(path, choose)
+                            .await
+                            .map_err(CoreError::Channel)
+                    },
+                )
+                .await;
+                if matches!(result, Err(CoreError::Cancelled)) {
+                    return Ok(Completion::Cancelled("已取消打开文件".into()));
+                }
+                result?;
                 String::new()
             }
             Job::Return(path) => {
@@ -421,4 +464,20 @@ impl AppState {
 }
 fn percent(x: u64, n: u64) -> u64 {
     x.saturating_mul(100).checked_div(n).unwrap_or(0).min(100)
+}
+
+pub fn format_size(n: u64) -> String {
+    if n < 1024 {
+        return format!("{n} B");
+    }
+    let mut x = n as f64;
+    let mut u = "KB";
+    for unit in ["KB", "MB", "GB", "TB"] {
+        x /= 1024.;
+        u = unit;
+        if x < 1024. {
+            break;
+        }
+    }
+    format!("{x:.1} {u}")
 }

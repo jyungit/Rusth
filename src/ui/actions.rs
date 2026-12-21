@@ -516,6 +516,7 @@ impl Rusth {
             started: chrono::Local::now(),
             op: op.clone(),
             cancel: flag.clone(),
+            cancellable: op.cancellable(),
             status: op.initial_status(),
             percent: None,
             flow: flow.map(|f| (f, Instant::now())),
@@ -979,6 +980,25 @@ impl Rusth {
                     job.status = status;
                     job.percent = percent
                 }
+            }
+            Msg::OpenReady(id, ready) => {
+                let Some(job) = self.tab(id).and_then(|t| t.job.as_mut()) else {
+                    return;
+                };
+                let Job::Open(_, choose) = job.op else { return };
+                if job.cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                job.cancellable = false;
+                job.flow = None;
+                job.percent = None;
+                job.status = if choose {
+                    "请选择打开方式…"
+                } else {
+                    "正在启动本地程序…"
+                }
+                .into();
+                let _ = ready.send(());
             }
             Msg::Done(id, r) => {
                 if let Some(t) = self.tab(id) {
