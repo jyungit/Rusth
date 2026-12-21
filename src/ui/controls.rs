@@ -406,11 +406,7 @@ impl Rusth {
                 }
             }
             Modal::McpSettings(settings) => {
-                ok = if settings.mode == prefs::McpMode::Automation {
-                    "保存并计时"
-                } else {
-                    "保存"
-                };
+                ok = "保存";
                 body = self.mcp_settings_body(settings, cx);
                 "MCP 权限设置"
             }
