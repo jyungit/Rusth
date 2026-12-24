@@ -1,22 +1,23 @@
 use crate::input::InputColors;
 use gpui::WindowAppearance;
 
-// Settings store the index, so keep the original order and append new themes.
-pub(super) const THEMES: &[(&str, Option<Palette>)] = &[
-    ("系统", None),
-    ("深色", Some(DARK)),
-    ("浅色", Some(LIGHT)),
-    ("灰色", Some(GRUVBOX_DARK)),
+// Settings store the index. Profiles written by released builds carry the old
+// 系统/深色/浅色/灰色 indices; prefs::load maps them to this order once.
+pub(super) const THEMES: &[(&str, Palette)] = &[
+    ("午夜", MIDNIGHT),
+    ("墨松", DARK),
+    ("檀木", GRUVBOX_DARK),
+    ("晨山", LIGHT),
 ];
 
 pub(super) fn resolve(index: usize, appearance: WindowAppearance) -> Palette {
-    match THEMES.get(index) {
-        Some((_, Some(p))) => p,
-        _ => match appearance {
+    THEMES.get(index).map_or_else(
+        || match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => DARK,
             _ => LIGHT,
         },
-    }
+        |&(_, p)| p,
+    )
 }
 
 // Share one immutable palette between the UI, terminal drawing and OSC color queries.
@@ -261,6 +262,81 @@ pub const GRUVBOX_DARK: Palette = &Colors {
     },
 };
 
+// Near-black neutral surfaces (#151517 / #1B1B1C) with a periwinkle accent;
+// the ANSI set follows the soft One Dark family.
+const MIDNIGHT_BACKGROUND: u32 = 0x151517;
+const MIDNIGHT_SURFACE: u32 = 0x1B1B1C;
+const MIDNIGHT_ACCENT: u32 = 0x7fa7e8;
+const MIDNIGHT_SWITCH: SwitchColors = SwitchColors {
+    track: 0x101012,
+    selected: 0x2e2f33,
+};
+pub const MIDNIGHT: Palette = &Colors {
+    term: MIDNIGHT_BACKGROUND,
+    fg: 0xc7c7cc,
+    bright_fg: 0xe9e9ed,
+    dim_fg: 0x6f6f77,
+    ansi: [
+        MIDNIGHT_BACKGROUND,
+        0xe06c75,
+        0x98c379,
+        0xe5c07b,
+        0x61afef,
+        0xc678dd,
+        0x56b6c2,
+        0xa0a0a6,
+        0x5c5c63,
+        0xef8089,
+        0xaedc92,
+        0xe8cf8d,
+        0x7fbdf5,
+        0xd88ff0,
+        0x74d1de,
+        0xe9e9ed,
+    ],
+    dim_ansi: Some([
+        0x3a3a3e, 0xa85c62, 0x74935c, 0xa98f5b, 0x4e82a8, 0x95619f, 0x478c96, 0x6f6f77,
+    ]),
+    divider: 0x242427,
+    accent: MIDNIGHT_ACCENT,
+    selection_opacity: 0x3d as f32 / 255.,
+    accent_hover: 0xa6c3f2,
+    bg: MIDNIGHT_BACKGROUND,
+    bar: 0x222224,
+    bar_text: 0xc7c7cc,
+    logo_prompt: 0x40e8b1,
+    tab_bg: 0x2e4260,
+    tab_hover: 0x2a2e35,
+    tab_accent: 0xb4ccf5,
+    sidebar_bg: MIDNIGHT_SURFACE,
+    sidebar_switch: MIDNIGHT_SWITCH,
+    settings_switch: MIDNIGHT_SWITCH,
+    surface: MIDNIGHT_SURFACE,
+    raised: 0x222224,
+    hover: 0x2a2a2d,
+    selected: MIDNIGHT_SWITCH.selected,
+    line: 0x2e2e31,
+    edge: 0x5a5a60,
+    text: 0xd8d8dc,
+    dim: 0xa9a9b0,
+    quiet: 0x919198,
+    bad: 0xe06c75,
+    warn: 0xe5c07b,
+    info: 0x61afef,
+    soft: 0x223042,
+    ink: MIDNIGHT_BACKGROUND,
+    danger_ink: MIDNIGHT_BACKGROUND,
+    folder: 0x9fb8d9,
+    image: 0xc678dd,
+    filename: 0xb4b4ba,
+    overlay: 0x0e0e10b5,
+    input: InputColors {
+        cursor: MIDNIGHT_ACCENT,
+        selection: (MIDNIGHT_ACCENT << 8) | 0x3d,
+        placeholder: 0x7a7a82,
+    },
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,10 +349,10 @@ mod tests {
                 Dark | VibrantDark => DARK,
                 _ => LIGHT,
             };
-            assert_eq!(resolve(0, appearance).term, system.term);
+            assert_eq!(resolve(0, appearance).term, MIDNIGHT.term);
             assert_eq!(resolve(1, appearance).term, DARK.term);
-            assert_eq!(resolve(2, appearance).term, LIGHT.term);
-            assert_eq!(resolve(3, appearance).term, GRUVBOX_DARK.term);
+            assert_eq!(resolve(2, appearance).term, GRUVBOX_DARK.term);
+            assert_eq!(resolve(3, appearance).term, LIGHT.term);
             assert_eq!(resolve(usize::MAX, appearance).term, system.term);
         }
     }

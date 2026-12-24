@@ -18,7 +18,7 @@ Built with Rust and GPUI, Rusth uses GPU rendering and batches terminal output i
 
 ## Themes and command dividers
 
-[v0.3.6](https://github.com/jyungit/Rusth/releases/tag/v0.3.6) introduces a graphite “R” icon. Open Settings → Appearance (设置 → 外观) in the upper right to follow the system theme or choose Dark (charcoal and mint), Light (warm paper and sage) or Gray (based on Gruvbox Dark). New profiles default to Gray.
+[v0.3.6](https://github.com/jyungit/Rusth/releases/tag/v0.3.6) introduces a graphite “R” icon. Open Settings → Appearance (设置 → 外观) in the upper right to choose Midnight (near-black and periwinkle blue), Dark Pine (charcoal and mint), Sandalwood (based on Gruvbox Dark) or Morning Mountain (warm paper and sage). New profiles default to Sandalwood.
 
 The screenshots use **solid command dividers** (命令分隔线 → 实线). When the shell sends command markers, the right end of each divider shows the result and elapsed time. A green `✓` means the command exited with code 0. A red `✕` means a nonzero exit code. Hover over a marker on the right edge of the terminal to see the exact code.
 

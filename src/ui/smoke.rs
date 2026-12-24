@@ -610,7 +610,7 @@ impl Rusth {
                             }
                             11 => {
                                 a.terminal().unwrap().hover = None;
-                                a.prefs.theme = 2;
+                                a.prefs.theme = 3;
                                 assert!(!a.prefs.parent_single_click);
                             }
                             12 => assert!(matches!(a.popup, Some((Popup::Settings, MenuAnchor::Button(_))))),
@@ -788,7 +788,7 @@ impl Rusth {
                                 assert_eq!(a.current().unwrap().path, "/missing");
                                 a.refresh_files(a.active);
                                 a.prefs.resize_sidebar(288.);
-                                a.prefs.theme = 2;
+                                a.prefs.theme = 3;
                             }
                             51 => assert_eq!(a.current().unwrap().files.len(),3),
                             52 => assert_eq!(a.current().unwrap().selection.indices.len(),1),
@@ -816,12 +816,12 @@ impl Rusth {
                             w.draw(c).clear(c);
                         }
                         12 => {
-                            click(w, c, width - 246., 101., MouseButton::Left, 1);
+                            click(w, c, width - 200., 101., MouseButton::Left, 1);
                             assert_eq!(Prefs::load(&path).unwrap().theme, 1);
                             w.draw(c).clear(c);
                             w.render_to_image().unwrap().save(path.join("ayu-settings.png")).unwrap();
                             click(w, c, width - 158., 101., MouseButton::Left, 1);
-                            assert_eq!(Prefs::load(&path).unwrap().theme, 3);
+                            assert_eq!(Prefs::load(&path).unwrap().theme, 2);
                             w.draw(c).clear(c);
                             w.render_to_image().unwrap().save(path.join("gruvbox-settings.png")).unwrap();
                             click(w, c, width - 158., 273., MouseButton::Left, 1);

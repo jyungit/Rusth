@@ -72,6 +72,11 @@ pub struct Prefs {
     pub mcp_enabled: bool,
     pub mcp: McpSettings,
     pub theme: usize,
+    /// Marker for theme indices stored in the current Midnight-first order.
+    /// Absent in files from released builds (serde default false), so load()
+    /// maps their 系统/深色/浅色/灰色 indices to the new list exactly once.
+    #[serde(default)]
+    pub theme2: bool,
     pub cursor: usize,
     pub divider: usize,
     pub font: u8,
@@ -89,7 +94,8 @@ impl Default for Prefs {
         Self {
             mcp_enabled: false,
             mcp: McpSettings::default(),
-            theme: 3,
+            theme: 2,
+            theme2: true,
             cursor: 0,
             divider: 2,
             font: 12,
@@ -111,6 +117,11 @@ impl Prefs {
             return Ok(Self::default());
         }
         let mut p: Self = serde_json::from_slice(&std::fs::read(file)?)?;
+        if !p.theme2 {
+            // 0=系统 1=深色 2=浅色 3=灰色 → 午夜0 墨松1 檀木2 晨山3.
+            p.theme = [1, 1, 3, 2][p.theme.min(3)];
+            p.theme2 = true;
+        }
         p.font = p.font.clamp(9, 26);
         p.width = p.width.clamp(288., 620.);
         p.undo = p.undo.min(10);
@@ -208,6 +219,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         old.save(dir.path()).unwrap();
         assert!(Prefs::load(dir.path()).unwrap().mcp == old.mcp);
+    }
+    #[test]
+    fn theme_index_migrates_once_to_the_reordered_list() {
+        let dir = tempfile::tempdir().unwrap();
+        for (old, new) in [(0, 1), (1, 1), (2, 3), (3, 2)] {
+            let old: Prefs = serde_json::from_str(&format!(r#"{{"theme":{old}}}"#)).unwrap();
+            assert!(!old.theme2);
+            old.save(dir.path()).unwrap();
+            assert_eq!(Prefs::load(dir.path()).unwrap().theme, new);
+            assert_eq!(Prefs::load(dir.path()).unwrap().theme, new);
+        }
     }
     #[test]
     fn automation_has_no_time_limit() {

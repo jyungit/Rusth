@@ -885,7 +885,7 @@ mod tests {
         foreground, palette, Color, Column, Dimensions, Flags, GridSize, Input, Keystroke, Line,
         NamedColor, Prefs, Rgb, TermMode, Terminal,
     };
-    use crate::ui::theme::{DARK, GRUVBOX_DARK, LIGHT};
+    use crate::ui::theme::{DARK, GRUVBOX_DARK, LIGHT, MIDNIGHT};
     fn session() -> Terminal {
         let mut t = Terminal::new();
         t.online = true;
@@ -1243,6 +1243,18 @@ mod tests {
             foreground(Color::Spec(Rgb { r: 1, g: 2, b: 3 }), Flags::empty(), p),
             (0x010203, 1.)
         );
+    }
+    #[test]
+    fn midnight_terminal_colors() {
+        let p = MIDNIGHT;
+        assert_eq!(palette(NamedColor::Background as usize, p), 0x151517);
+        assert_eq!(palette(NamedColor::Cursor as usize, p), 0x7fa7e8);
+        assert_eq!(palette(4, p), 0x61afef);
+        assert_eq!(palette(12, p), 0x7fbdf5);
+        let dim = |color| foreground(color, Flags::DIM, p);
+        assert_eq!(dim(Color::Named(NamedColor::Foreground)), (0x6f6f77, 1.));
+        assert_eq!(dim(Color::Indexed(4)), (0x4e82a8, 1.));
+        assert_eq!(dim(Color::Indexed(12)), (0x61afef, 1.));
     }
     #[test]
     fn osc7_fragmented_paths_and_controls() {
