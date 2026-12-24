@@ -302,7 +302,7 @@ pub const MIDNIGHT: Palette = &Colors {
     selection_opacity: 0x3d as f32 / 255.,
     accent_hover: 0xa6c3f2,
     bg: MIDNIGHT_BACKGROUND,
-    bar: 0x222224,
+    bar: MIDNIGHT_SURFACE,
     bar_text: 0xc7c7cc,
     logo_prompt: 0x40e8b1,
     tab_bg: 0x2e4260,
