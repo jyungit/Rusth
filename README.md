@@ -4,6 +4,13 @@
 <h1 align="center">Rusth</h1>
 <p align="center">Windows 原生 SSH 终端与 SFTP 文件管理器</p>
 <p align="center">
+  <a href="https://github.com/jyungit/Rusth/releases/latest"><img src="https://img.shields.io/github/v/release/jyungit/Rusth?label=version&amp;color=c54c17" alt="最新正式版"></a>
+  <a href="https://github.com/jyungit/Rusth/stargazers"><img src="https://img.shields.io/github/stars/jyungit/Rusth?style=flat&amp;label=stars&amp;color=c54c17" alt="GitHub 星标数"></a>
+  <a href="https://github.com/jyungit/Rusth/releases"><img src="https://img.shields.io/github/downloads/jyungit/Rusth/total?label=downloads&amp;color=c54c17" alt="发布附件累计下载量"></a>
+  <a href="#安装"><img src="https://img.shields.io/badge/Windows-x64-c54c17" alt="Windows x64"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c54c17" alt="MIT 许可证"></a>
+</p>
+<p align="center">
   <a href="https://github.com/jyungit/Rusth/releases/latest"><strong>下载 Windows x64 版</strong></a> ·
   <a href="docs/usage.md">使用指南</a> ·
   <a href="CHANGELOG.md">更新记录</a> ·
