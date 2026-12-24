@@ -3,7 +3,7 @@ use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point as CellPos, Side},
-    selection::{Selection, SelectionType},
+    selection::{Selection, SelectionRange, SelectionType},
     term::{cell::Flags, Config, TermMode},
     vte::{
         self,
@@ -653,11 +653,13 @@ impl Terminal {
             }
             let c = cell.cell;
             let flags = c.flags;
+            let Some((columns, selected)) = cell_span(cell.point, flags, content.selection) else {
+                continue;
+            };
             let focused_cursor = focused
                 && self.online
                 && cell.point == cursor
                 && content.mode.contains(TermMode::SHOW_CURSOR);
-            let selected = content.selection.is_some_and(|s| s.contains(cell.point));
             if c.c == ' '
                 && !selected
                 && !focused_cursor
@@ -672,12 +674,7 @@ impl Terminal {
                 std::mem::swap(&mut fg, &mut bg)
             }
             let pos = origin(cell.point);
-            let width = px(self.cw
-                * if flags.contains(Flags::WIDE_CHAR) {
-                    2.
-                } else {
-                    1.
-                });
+            let width = px(self.cw * columns as f32);
             let cell_bounds = Bounds::new(pos, size(width, px(self.lh)));
             if bg != colors.term {
                 w.paint_quad(fill(cell_bounds, rgb(bg)))
@@ -710,10 +707,7 @@ impl Terminal {
                     rgb(fg),
                 ))
             }
-            if flags.intersects(
-                Flags::HIDDEN | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER,
-            ) || c.c == ' '
-            {
+            if flags.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER) || c.c == ' ' {
                 continue;
             }
             let color = Hsla::from(rgb(fg)).opacity(opacity);
@@ -765,6 +759,21 @@ impl Terminal {
             .paint(&face, dimensions, w, cx);
         }
     }
+}
+fn cell_span(
+    point: CellPos,
+    flags: Flags,
+    selection: Option<SelectionRange>,
+) -> Option<(usize, bool)> {
+    // The wide glyph paints both columns once, even when only its trailing half is selected.
+    if flags.contains(Flags::WIDE_CHAR_SPACER) {
+        return None;
+    }
+    let wide = flags.contains(Flags::WIDE_CHAR);
+    let selected = selection.is_some_and(|s| {
+        s.contains(point) || (wide && s.contains(CellPos::new(point.line, point.column + 1)))
+    });
+    Some((if wide { 2 } else { 1 }, selected))
 }
 fn terminal_font(w: &Window) -> &'static str {
     static FAMILY: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
@@ -1179,6 +1188,42 @@ mod tests {
         assert!(t.term.grid().display_offset() < before);
         t.grab_scrollbar(gpui::px(0.));
         assert_eq!(t.term.grid().display_offset(), t.term.history_size());
+    }
+    #[test]
+    fn drag_selection_paints_each_wide_glyph_once() {
+        use gpui::{point, px, MouseDownEvent, MouseMoveEvent};
+        let mut t = session();
+        feed(&mut t, "A中文B");
+        let cw = t.cw;
+        let at = |column: f32| point(px(column * cw), px(1.));
+        for (start, end, text, spans) in [
+            (0., 6., "A中文B", vec![(0, 1), (1, 2), (3, 2), (5, 1)]),
+            (1., 2., "中", vec![(1, 2)]),
+            (3., 2., "中", vec![(1, 2)]),
+            (2., 4., "中文", vec![(1, 2), (3, 2)]),
+        ] {
+            t.start_select(&MouseDownEvent {
+                position: at(start),
+                click_count: 1,
+                ..Default::default()
+            });
+            t.drag(&MouseMoveEvent {
+                position: at(end),
+                ..Default::default()
+            });
+            assert_eq!(t.selection().as_deref(), Some(text));
+            let content = t.term.renderable_content();
+            let painted: Vec<_> = content
+                .display_iter
+                .take(6)
+                .filter_map(|cell| {
+                    let (width, selected) =
+                        super::cell_span(cell.point, cell.cell.flags, content.selection)?;
+                    selected.then_some((cell.point.column.0, width))
+                })
+                .collect();
+            assert_eq!(painted, spans, "drag from {start} to {end}");
+        }
     }
     #[test]
     fn ansi_unicode_and_truecolor() {
