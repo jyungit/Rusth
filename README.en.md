@@ -17,26 +17,11 @@
   <a href="README.md">简体中文</a>
 </p>
 
-When you `cd` into a project, Rusth’s SFTP sidebar can follow your shell. Run a script and check its exit status and elapsed time below the output. Press `F5` in the file list to refresh, then select the CSV and JSON reports to download them together.
+![Rusth showing build output and service status in the SSH terminal, with the new nebula.tar.gz archive selected in the SFTP sidebar](docs/images/bash.png)
 
-![Rusth in dark mode with the script’s exit status and elapsed time in Bash and both report.csv and report.json selected in the SFTP sidebar](docs/images/bash.png)
+Run a build on the server, press `F5` in the file list and download the resulting archive. When you `cd` into another project, the SFTP sidebar can follow your shell. Pin the build command to reuse it next time.
 
 Built with Rust and GPUI, Rusth uses GPU rendering and batches terminal output into fewer redraws when you tail a busy log. Background tabs keep receiving output without triggering redraws of the active window.
-
-## Themes and command dividers
-
-[v0.3.6](https://github.com/jyungit/Rusth/releases/tag/v0.3.6) introduces a graphite “R” icon. Open Settings → Appearance (设置 → 外观) in the upper right to choose Midnight (near-black and periwinkle blue), Dark Pine (charcoal and mint), Sandalwood (based on Gruvbox Dark) or Morning Mountain (warm paper and sage). New profiles default to Sandalwood.
-
-The screenshots use **solid command dividers** (命令分隔线 → 实线). When the shell sends command markers, the right end of each divider shows the result and elapsed time. A green `✓` means the command exited with code 0. A red `✕` means a nonzero exit code. Hover over a marker on the right edge of the terminal to see the exact code.
-
-<details>
-<summary>View the Gray theme and solid divider settings</summary>
-
-![Rusth with Gray selected under Theme and Solid selected under Command dividers in the Appearance menu](docs/images/gray.png)
-
-</details>
-
-**Missing exit status?** Each connection defaults to Detect only (仅检测), which reads existing shell markers. For Bash 4.4 or later and Zsh, set Shell integration (Shell 集成) to Automatic (自动) when creating or editing the connection. Save and reconnect. Rusth adds markers for that session without changing your shell startup files. See [command dividers and shell integration](docs/usage.md#命令分隔线与-shell-集成).
 
 ## Get started
 
@@ -59,8 +44,7 @@ Get-FileHash -Path .\Rusth-*-windows-x64* -Algorithm SHA256
 2. **Sync directories.** The file list follows the shell by default. To turn tracking back on, open `…` in Files (文件) and choose 跟随终端目录. To go the other way, click the terminal icon beside the path to move the shell to the folder you’re browsing. Tracking works best with OSC 7. Complex commands and symlinks can affect path detection.
 3. **Transfer files.** Drag local files into the sidebar to upload. Use `Ctrl` or `Shift` to select multiple remote files and download them from the bottom toolbar. Open Tasks (任务) to check progress or retry a failed transfer. To edit a file, right-click it, open it locally and upload your changes. You can undo a batch deletion until the countdown ends.
 4. **Reuse commands.** In Commands (命令), click a command to insert it for editing. To run a single-line command immediately, hover over it and click `↵`. Right-click to pin a command. Click a marker on the right edge of the terminal to jump back to earlier output.
-
-![Rusth in light mode with the report open in the terminal and pinned commands, recent commands and the send button in the sidebar](docs/images/commands.png)
+5. **Check command results.** When the shell sends command markers, the divider shows the result and elapsed time. Hover over a marker at the right edge of the terminal to see the exit code. If you only see dividers in Bash 4.4 or later or in Zsh, edit the connection, set [Shell integration](docs/usage.md#命令分隔线与-shell-集成) (Shell 集成) to Automatic (自动), save and reconnect.
 
 Press `Ctrl+Tab` to switch sessions and `Ctrl+B` to toggle the sidebar. When Vim or tmux uses the alternate screen, Rusth passes `Ctrl+B` through to the remote program. Use `Ctrl+Shift+B` for the sidebar instead. See [shortcuts and file management](docs/usage.md#常用操作).
 
