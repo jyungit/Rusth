@@ -108,10 +108,17 @@ impl Rusth {
         let narrow = width - sw < 412.;
         let side = self.prefs.sidebar && t.agent.is_none();
         let view = cx.entity();
+        let show_minimap = t.term.markers.len() > 2 && !t.term.alt();
+        let margin = px(14.);
+        let minimap_width = px(26.);
         let mut surface = div()
             .absolute()
-            .left(px(14.))
-            .right(px(40.))
+            .left(margin)
+            .right(if show_minimap {
+                margin + minimap_width
+            } else {
+                margin
+            })
             .top(px(10.))
             .bottom(px(12.))
             .overflow_hidden()
@@ -229,15 +236,15 @@ impl Rusth {
                 .bg(rgb(p.raised)),
             )
         }
-        if t.term.markers.len() > 2 && !t.term.alt() {
+        if show_minimap {
             let cap = (((f32::from(w.viewport_size().height) - 105.) / 14.) as usize).clamp(6, 40);
             let start = t.term.markers.len().saturating_sub(cap);
             let mut ticks = col()
                 .absolute()
                 .top(px(14.))
                 .bottom(px(18.))
-                .right(px(14.))
-                .w(px(26.))
+                .right(margin)
+                .w(minimap_width)
                 .justify_center();
             for (i, m) in t.term.markers.iter().enumerate().skip(start) {
                 let dist = t.term.hover.map_or(10, |h| i.abs_diff(h));
