@@ -816,11 +816,12 @@ impl Rusth {
                             w.draw(c).clear(c);
                         }
                         12 => {
-                            click(w, c, width - 200., 101., MouseButton::Left, 1);
+                            // Theme order: Midnight, Dark Pine, Sandalwood, Morning Mountain.
+                            click(w, c, width - 246., 101., MouseButton::Left, 1);
                             assert_eq!(Prefs::load(&path).unwrap().theme, 1);
                             w.draw(c).clear(c);
                             w.render_to_image().unwrap().save(path.join("ayu-settings.png")).unwrap();
-                            click(w, c, width - 158., 101., MouseButton::Left, 1);
+                            click(w, c, width - 202., 101., MouseButton::Left, 1);
                             assert_eq!(Prefs::load(&path).unwrap().theme, 2);
                             w.draw(c).clear(c);
                             w.render_to_image().unwrap().save(path.join("gruvbox-settings.png")).unwrap();

@@ -23,7 +23,8 @@ try {
     Start-Sleep -Milliseconds 450
     if ($server.HasExited) { throw 'Test server failed to start' }
     $client = Start-Process -FilePath "$PWD\target\debug\rusth.exe" -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $env:RUSTH_PROFILE 'run.log')
-    if (!$client.WaitForExit(45000)) { $client.Kill(); throw 'Timed out' }
+    # High-DPI PNG captures can take longer than the scripted UI steps themselves.
+    if (!$client.WaitForExit(90000)) { $client.Kill(); throw 'Timed out' }
     $log = Get-Content -Encoding utf8 (Join-Path $env:RUSTH_PROFILE 'run.log')
     if ($client.ExitCode -ne 0 -or $log[-1] -ne 'step 57') { $log; throw 'Smoke test failed' }
     Write-Output 'Windows GPUI smoke test passed.'
