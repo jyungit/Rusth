@@ -177,7 +177,12 @@ impl Trial {
 // with the active font, rather than relying on a particular installed font.
 fn check_panel_grid(t: &Session) {
     let term = &t.term;
-    let width = 960. - 360. - 2. * 20. - 26.;
+    let minimap = if term.markers.len() > 2 && !term.alt() {
+        26.
+    } else {
+        0.
+    };
+    let width = 960. - 360. - 2. * 20. - minimap;
     assert_eq!(term.rect.size.width, px(width));
     assert_eq!(term.size().0, (width / term.cw).floor() as u32);
 }
@@ -956,7 +961,8 @@ impl Rusth {
                 ]
                 .iter()
                 .any(|bad| v.command.contains(bad))));
-                self.send("clear; ls -lah --color=always\r");
+                // One entry per line keeps the filename intact at the compact window size.
+                self.send("clear; ls -1A --color=always\r");
             }
             65 => {
                 wait!(prompt && screen.contains("note.txt"));
