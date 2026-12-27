@@ -786,13 +786,15 @@ fn check_connection_overlays(
         .unwrap()
         .save(root.join("connection-failed.png"))
         .unwrap();
-    // The bottom notification must leave both action buttons clickable.
+    // The bottom notification must leave all action buttons clickable.
     for name in ["修改凭据", "重试"] {
         press(w, c, name);
         assert!(matches!(view.read(c).modal, Some(Modal::Password(..))));
         w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
         assert!(view.read(c).modal.is_none());
     }
+    press(w, c, "关闭");
+    assert!(view.read(c).sessions.iter().all(|s| s.failed.is_none()));
 }
 
 impl Rusth {

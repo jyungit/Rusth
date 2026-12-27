@@ -83,7 +83,12 @@ impl Rusth {
                         ))
                         .child(self.btn(cx, "重试", ButtonKind::Primary, move |a, w, cx| {
                             a.start(c.clone(), None, Some(LoginTarget::Replace(id)), None, w, cx)
-                        })),
+                        }))
+                        .child(
+                            self.btn(cx, "关闭", ButtonKind::Secondary, move |a, w, cx| {
+                                a.close(id, w, cx)
+                            }),
+                        ),
                 )
         } else {
             for (i, name) in ["建立传输", "核对主机密钥", "身份验证", "打开会话"]
