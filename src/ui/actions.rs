@@ -509,7 +509,10 @@ impl Rusth {
                 self.file_drag = None;
                 if matches!(
                     self.popup,
-                    Some((Popup::Entry(_) | Popup::Files | Popup::Selection, _))
+                    Some((
+                        Popup::Entry(_) | Popup::Files | Popup::Ancestors(_) | Popup::Selection,
+                        _
+                    ))
                 ) {
                     self.popup = None;
                 }
@@ -547,6 +550,7 @@ impl Rusth {
             self.error("请先完成或撤销当前操作");
             return false;
         }
+        t.retire_retries(&op);
         let job = RunningJob::new(op.clone());
         let flag = job.cancel.clone();
         t.job = Some(job);
@@ -890,6 +894,7 @@ impl Rusth {
                     t.open_agent_on_connect = None;
                     t.failed = Some(err);
                     t.pending = None;
+                    t.tasks_open = false;
                 }
             }
             Msg::Latency(id, ms) => {
@@ -1054,8 +1059,10 @@ impl Rusth {
                         started: job.started,
                         result: r,
                         retry,
+                        dismissed: false,
                     });
                     t.tasks.truncate(40);
+                    let inline = t.agent.is_none() && t.transfer_failure().is_some();
                     let host = t.c.name.clone();
                     if refresh {
                         t.directories.invalidate();
@@ -1073,7 +1080,9 @@ impl Rusth {
                         }
                     };
                     if error {
-                        self.toast = Some((scoped(message), Instant::now(), true));
+                        if !inline || self.active != id {
+                            self.toast = Some((scoped(message), Instant::now(), true));
+                        }
                     } else {
                         self.note(scoped(message));
                     }

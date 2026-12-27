@@ -113,6 +113,8 @@ impl Rusth {
                         format!("{} · 展开撤销", pending.caption(Instant::now())),
                         p.warn,
                     ))
+                } else if t.transfer_failure().is_some() {
+                    Some(("传输失败 · 展开重试".into(), p.bad))
                 } else {
                     t.job.as_ref().map(|job| {
                         if job.cancel.load(Ordering::Acquire) {

@@ -4,6 +4,45 @@ const SIDEBAR_HEADER: f32 = 49.;
 const FILTER_HEIGHT: f32 = 42.;
 const PATH_HEIGHT: f32 = 32.;
 pub(super) const FILE_HEIGHT: f32 = 32.;
+const SIDEBAR_INSET: f32 = 15.;
+const ANCESTOR_BUTTON: f32 = 24.;
+const ROOT_WIDTH: f32 = 20.;
+const PATH_LEADING: f32 = 5.;
+pub(super) const PATH_MARGIN: f32 = 12.;
+const SEPARATOR_WIDTH: f32 = 6.;
+
+// Keep the current directory visible, then fit as many whole ancestors as possible.
+// Only reserve the overflow button if the complete path does not fit.
+fn path_start(parts: &[&str], width: f32, w: &Window) -> usize {
+    let mut start = parts.len().saturating_sub(1);
+    let mut used = 0.;
+    for (i, part) in parts.iter().enumerate().rev() {
+        let mut face = font("Segoe UI");
+        if i == parts.len() - 1 {
+            face.weight = FontWeight::SEMIBOLD;
+        }
+        let text = part.replace(['\n', '\r'], " ");
+        let run = TextRun {
+            font: face,
+            len: text.len(),
+            ..Default::default()
+        };
+        let line = w
+            .text_system()
+            .shape_line(text.into(), px(13.), &[run], None);
+        used += f32::from(line.width()).ceil() + 10.;
+        if i > 0 {
+            used += SEPARATOR_WIDTH;
+        }
+        if used > width {
+            return start;
+        }
+        if used + ANCESTOR_BUTTON <= width {
+            start = i;
+        }
+    }
+    0
+}
 
 struct CommandPreview(SharedString, Palette);
 impl Render for CommandPreview {
@@ -133,6 +172,11 @@ impl Rusth {
         }
         window_row().top_0().bottom_0().child(panel)
     }
+    pub(super) fn sidebar_width(&self, w: &Window) -> f32 {
+        self.prefs
+            .sidebar_width()
+            .min(f32::from(w.viewport_size().width) * 0.56)
+    }
     pub(super) fn workspace(
         &self,
         t: &Session,
@@ -143,7 +187,7 @@ impl Rusth {
         let p = self.p;
         let id = t.id;
         let width = f32::from(w.viewport_size().width);
-        let sw = self.prefs.sidebar_width().min(width * 0.56);
+        let sw = self.sidebar_width(w);
         let narrow = width - sw < 412.;
         let side = self.prefs.sidebar && t.agent.is_none();
         let view = cx.entity();
@@ -384,7 +428,7 @@ impl Rusth {
         if side {
             workspace = workspace
                 .child(
-                    self.sidebar(t, w, cx)
+                    self.sidebar(t, sw, w, cx)
                         .w(px(sw))
                         .when(narrow, |s| {
                             s.absolute().right_0().top_0().bottom_0().shadow_lg()
@@ -412,7 +456,7 @@ impl Rusth {
         }
         workspace
     }
-    fn sidebar(&self, t: &Session, w: &Window, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, t: &Session, width: f32, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         let id = t.id;
         let commands = self.prefs.commands;
@@ -504,15 +548,11 @@ impl Rusth {
         }
         let path = t.path.clone();
         let mut nav = row()
-            .mx(px(12.))
-            .mb(px(10.))
+            .mx(px(PATH_MARGIN))
             .h(px(PATH_HEIGHT))
             .flex_shrink_0()
-            .rounded(px(7.))
             .pr(px(4.))
-            .when(!self.editing_path, |r| {
-                r.pl(px(5.)).bg(Hsla::from(rgb(p.text)).opacity(0.05))
-            });
+            .when(!self.editing_path, |r| r.pl(px(PATH_LEADING)));
         if self.editing_path {
             nav = nav.child(self.field_box(&self.path_input, w, cx).h(px(PATH_HEIGHT)))
         } else {
@@ -520,12 +560,17 @@ impl Rusth {
                 .split('/')
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>();
+            // Side margins, inner padding, terminal action and root button.
+            let start = path_start(
+                &parts,
+                width - 2. * PATH_MARGIN - PATH_LEADING - 4. - 30. - ROOT_WIDTH,
+                w,
+            );
             let mut crumb = action(cx, "path", |a, w, c| a.edit_path(w, c))
                 .flex_1()
                 .h_full()
                 .min_w_0()
-                .overflow_hidden()
-                .gap(px(1.));
+                .overflow_hidden();
             let mut prefix = String::new();
             for (i, part) in std::iter::once("/")
                 .chain(parts.iter().copied())
@@ -534,10 +579,31 @@ impl Rusth {
                 if i > 0 {
                     prefix.push('/');
                     prefix.push_str(part);
-                    if i + 2 < parts.len() {
+                    if i <= start {
+                        if i == 1 {
+                            crumb = crumb.child(self.popup_button(
+                                cx,
+                                "展开上级目录",
+                                Popup::Ancestors(start),
+                                |b| {
+                                    b.w(px(ANCESTOR_BUTTON))
+                                        .h(px(26.))
+                                        .justify_center()
+                                        .rounded(px(5.))
+                                        .hover(move |s| s.bg(rgb(p.hover)))
+                                        .child(ico("ellipsis", 15., p.dim))
+                                },
+                            ));
+                        }
                         continue;
                     }
-                    crumb = crumb.child(ico("chevron-right", 12., p.quiet));
+                    if i > 1 {
+                        crumb = crumb.child(
+                            label("/", 13., p.quiet)
+                                .w(px(SEPARATOR_WIDTH))
+                                .flex_shrink_0(),
+                        );
+                    }
                 }
                 let current = i == parts.len();
                 let to = if i == 0 {
@@ -562,8 +628,8 @@ impl Rusth {
                     .px(px(5.))
                     .min_w_0()
                     .rounded(px(5.))
-                    .when(i == 0, |v| v.flex_shrink_0())
-                    .when(!current, |v| v.max_w(px(68.)))
+                    .when(i == 0, |v| v.w(px(ROOT_WIDTH)).justify_center())
+                    .when(!current || i == 0, |v| v.flex_shrink_0())
                     .text_size(px(13.))
                     .text_color(rgb(if current { p.text } else { p.dim }))
                     .when(current, |v| {
@@ -572,7 +638,12 @@ impl Rusth {
                     .hover(move |v| v.bg(rgb(p.hover)).text_color(rgb(p.accent)))
                     .active(move |v| v.bg(rgb(p.soft)))
                     .tooltip(move |_, c| c.new(|_| Hint(hint.clone().into(), p)).into())
-                    .child(div().min_w_0().truncate().child(part.to_owned())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(part.replace(['\n', '\r'], " ")),
+                    ),
                 );
             }
             nav = nav.child(crumb)
@@ -582,7 +653,15 @@ impl Rusth {
                 a.open_cwd(&path, w, c)
             }),
         );
-        panel = panel.child(nav);
+        panel = panel.child(nav).child(
+            div()
+                .h(px(1.))
+                .mt(px(4.))
+                .mb(px(5.))
+                .mx(px(SIDEBAR_INSET))
+                .flex_shrink_0()
+                .bg(Hsla::from(rgb(p.line)).opacity(0.55)),
+        );
         let visible = self.visible_files(cx);
         let count = visible.len();
         let selected_count = t
@@ -965,7 +1044,8 @@ impl Rusth {
                     )
                     .child(self.btn(cx, "撤销", ButtonKind::Secondary, move |a, _, _| {
                         if let Some(t) = a.tab(id) {
-                            t.pending = None
+                            t.pending = None;
+                            t.tasks_open = false;
                         }
                     })),
             )
@@ -1006,7 +1086,7 @@ impl Rusth {
             };
             return r
                 .aria_label(hint)
-                .child(ico("arrow-up", 16., p.quiet))
+                .child(ico("folder-up", 16., p.folder))
                 .child(label("..", 13., p.dim))
                 .when(t.path == "/" || t.path.is_empty(), |v| {
                     v.opacity(0.5).cursor_default()

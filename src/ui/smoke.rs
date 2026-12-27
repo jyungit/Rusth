@@ -696,6 +696,37 @@ fn check_context_menus(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
 fn check_path_dropdown(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
     let host = view.read(c).current().unwrap().host().to_lowercase();
     let path = view.read(c).current().unwrap().path.clone();
+    let width = view.read(c).prefs.sidebar_width();
+    view.update(c, |a, c| {
+        a.prefs.resize_sidebar(288.);
+        a.tab(a.active).unwrap().path =
+            "/srv/production/services/项目归档/nebula/releases/current".into();
+        c.notify();
+    });
+    w.draw(c).clear(c);
+    assert!(control("crumb-7").size.width > px(40.));
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("path-narrow.png"))
+        .unwrap();
+    press(w, c, "展开上级目录");
+    assert!(matches!(view.read(c).popup, Some((Popup::Ancestors(_), _))));
+    let item = control("/srv/production/services/项目归档");
+    assert!(item.left() >= w.viewport_size().width - px(288.));
+    assert!(CONTROLS
+        .with_borrow(|v| !v.contains_key("/srv/production/services/项目归档/nebula/releases")));
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("path-ancestors.png"))
+        .unwrap();
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    view.update(c, |a, c| {
+        assert!(a.popup.is_none());
+        a.prefs.resize_sidebar(width);
+        a.tab(a.active).unwrap().path = path.clone();
+        c.notify();
+    });
+    w.draw(c).clear(c);
     let saved = |c: &App| {
         view.read(c)
             .prefs
@@ -823,6 +854,14 @@ fn check_activity(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std:
         check_status_dot(w, id, color);
     }
 
+    assert!(CONTROLS.with_borrow(|v| !v.contains_key("task-center")));
+    view.update(c, |a, c| {
+        a.tab(id).unwrap().job = Some(RunningJob::new(Job::Mkdir("/example".into())));
+        c.notify();
+    });
+    w.draw(c).clear(c);
+    assert!(CONTROLS.with_borrow(|v| !v.contains_key("task-center")));
+    view.update(c, |a, _| a.tab(id).unwrap().job = None);
     // Draw known byte counts without depending on loopback transfer speed.
     for (op, verb, percent, file) in [
         (Job::Upload(vec![]), "上传", 36, "upload"),
@@ -835,6 +874,9 @@ fn check_activity(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std:
             c.notify();
         });
         w.draw(c).clear(c);
+        assert!(
+            CONTROLS.with_borrow(|v| !v.contains_key("task-center") && v.contains_key("取消操作"))
+        );
         assert!(task_fraction(w, p.accent).is_none());
         view.update(c, |a, c| {
             a.receive(
@@ -881,7 +923,78 @@ fn check_activity(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std:
             c.notify();
         });
     }
+    w.draw(c).clear(c);
+    assert!(CONTROLS.with_borrow(|v| !v.contains_key("task-center")));
+    check_transfer_failure(view, w, c, root);
     c.set_reduce_motion(reduced);
+    w.draw(c).clear(c);
+}
+
+fn check_transfer_failure(
+    view: &Entity<Rusth>,
+    w: &mut Window,
+    c: &mut App,
+    root: &std::path::Path,
+) {
+    let id = view.read(c).active;
+    let local = root.join("retry-existing.txt");
+    std::fs::write(&local, b"keep").unwrap();
+    let op = Job::Download(vec![DownloadItem {
+        local_path: local.to_string_lossy().into_owned(),
+        remote_path: "/nebula.tar.gz".into(),
+        overwrite: false,
+    }]);
+    let finish = |result, w: &mut Window, c: &mut App| {
+        view.update(c, |a, c| {
+            let t = a.tab(id).unwrap();
+            t.retire_retries(&op);
+            t.job = Some(RunningJob::new(op.clone()));
+            a.toast = None;
+            a.receive(Msg::Done(id, result), w, c);
+            c.notify();
+        });
+        w.draw(c).clear(c);
+    };
+    let prompt = || CONTROLS.with_borrow(|v| v.contains_key("关闭传输提示"));
+    assert!(view.read(c).current().unwrap().tasks.is_empty());
+    finish(Err("连接中断".into()), w, c);
+    assert!(prompt() && view.read(c).toast.is_none());
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("transfer-failed.png"))
+        .unwrap();
+    press(w, c, "收起侧栏 · Ctrl+B");
+    assert!(!prompt());
+    press(w, c, "展开侧栏查看任务");
+    press(w, c, "重试传输");
+    assert!(matches!(
+        view.read(c).modal,
+        Some(Modal::Confirm(_, Job::Download(_), _))
+    ));
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    w.draw(c).clear(c);
+    assert!(prompt());
+    assert_eq!(std::fs::read(local).unwrap(), b"keep");
+    press(w, c, "关闭传输提示");
+    assert!(!prompt());
+    press(w, c, "更多远程文件操作");
+    press(w, c, "任务记录");
+    assert!(CONTROLS.with_borrow(|v| v.contains_key("重试传输")));
+    press(w, c, "关闭任务记录");
+    assert!(!prompt());
+    finish(Err("远程文件无法读取".into()), w, c);
+    assert!(prompt());
+    finish(Ok(Completion::Finished("下载完成".into())), w, c);
+    assert!(!prompt() && matches!(view.read(c).toast, Some((_, _, false))));
+    finish(Ok(Completion::Cancelled("下载已取消".into())), w, c);
+    assert!(!prompt());
+    assert_eq!(view.read(c).current().unwrap().tasks.len(), 4);
+    view.update(c, |a, _| a.toast = None);
+    press(w, c, "更多远程文件操作");
+    press(w, c, "任务记录");
+    assert!(CONTROLS.with_borrow(|v| v.contains_key("重试传输")));
+    press(w, c, "clear-tasks");
+    assert!(!view.read(c).current().unwrap().tasks_open);
     w.draw(c).clear(c);
 }
 
@@ -975,6 +1088,7 @@ impl Rusth {
                     }
                     if step == 26 {
                         let p = weak.upgrade().unwrap().read(c).p;
+                        assert!(CONTROLS.with_borrow(|v| !v.contains_key("task-center") && v.contains_key("撤销")));
                         let remaining = task_fraction(w, p.warn).unwrap();
                         assert!(remaining > 0. && remaining <= 1.);
                         press(w, c, "收起侧栏 · Ctrl+B");
@@ -1134,7 +1248,9 @@ impl Rusth {
                             }
                             40 => {
                                 a.toast = None;
-                                std::fs::create_dir_all(path.join("remote/projects/rusth/src")).unwrap();
+                                for name in ["assets", "config", "docs", "scripts", "tests"] {
+                                    std::fs::create_dir_all(path.join("remote/projects/rusth/src").join(name)).unwrap();
+                                }
                                 a.browse(a.active, "/projects/rusth/src".into());
                                 let seq = a.current().unwrap().seq;
                                 a.browse(a.active, "/projects/rusth/src".into());
@@ -1265,7 +1381,7 @@ impl Rusth {
                             w.draw(c).clear(c);
                             let name = if step == 16 { "inspecting.png" } else { "opening.png" };
                             w.render_to_image().unwrap().save(path.join(name)).unwrap();
-                            if step == 40 { w.simulate_mouse_move(point(px(664.), px(102.)), c); }
+                            if step == 40 { w.simulate_mouse_move(point(px(580.), px(102.)), c); }
                         }
                         41 | 43 => click(w, c, 640., 153., MouseButton::Left, 1),
                         42 => click(w, c, 640., 153., MouseButton::Left, 2),
@@ -1276,7 +1392,12 @@ impl Rusth {
                         52 => click_modified(w,c,point(px(755.),px(249.)),MouseButton::Left,1,Modifiers::control()),
                         53 => click(w,c,755.,185.,MouseButton::Right,1),
                         54 => click_modified(w,c,point(px(755.),px(185.)),MouseButton::Left,1,Modifiers::shift()),
-                        55 => press(w,c,"task-center"),
+                        55 => {
+                            assert!(CONTROLS.with_borrow(|v| !v.contains_key("task-center")));
+                            press(w, c, "更多远程文件操作");
+                            press(w, c, "任务记录");
+                            assert!(CONTROLS.with_borrow(|v| !v.contains_key("task-center")));
+                        }
                         56 => { w.dispatch_keystroke(Keystroke::parse("escape").unwrap(),c); }
                         _ => (),
                     }

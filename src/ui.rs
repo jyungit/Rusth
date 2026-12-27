@@ -28,6 +28,7 @@ struct TaskRecord {
     started: chrono::DateTime<chrono::Local>,
     result: Result<Completion, String>,
     retry: Option<Job>,
+    dismissed: bool,
 }
 struct RunningJob {
     started: chrono::DateTime<chrono::Local>,
@@ -230,6 +231,7 @@ enum Popup {
     Settings,
     Add,
     Files,
+    Ancestors(usize),
     Entry(RemoteEntry),
     Selection,
     Command(String),

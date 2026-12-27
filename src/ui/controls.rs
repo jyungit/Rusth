@@ -803,6 +803,14 @@ impl Rusth {
             MenuAnchor::Pointer(pos) => anchored()
                 .attach(Bounds::new(*pos, Size::default()), Anchor::BottomRight)
                 .offset(point(px(2.), px(2.))),
+            MenuAnchor::Button(bounds) if matches!(kind, Popup::Ancestors(_)) => {
+                let left =
+                    w.viewport_size().width - px(self.sidebar_width(w) - panels::PATH_MARGIN);
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .attach(*bounds, Anchor::BottomLeft)
+                    .offset(point(left - bounds.left(), px(6.)))
+            }
             MenuAnchor::Button(bounds) => {
                 let left = matches!(kind, Popup::Add);
                 anchored()
@@ -826,12 +834,14 @@ impl Rusth {
             Popup::Connection => 300.,
             Popup::Settings => 368.,
             Popup::Add => 304.,
+            Popup::Ancestors(_) => (self.sidebar_width(w) - 2. * panels::PATH_MARGIN).min(360.),
             Popup::Mcp => 344.,
             Popup::Command(_) => 164.,
             _ => 218.,
         };
         let mut menu = floating_panel(p).p(px(7.)).gap(px(2.)).w(px(width));
         let id = self.active;
+        let ancestors = matches!(kind, Popup::Ancestors(_));
         macro_rules! item {
             ($name:expr,$icon:expr,$f:expr) => {{
                 let name = $name;
@@ -855,7 +865,8 @@ impl Rusth {
                     .child(
                         label(name, 13., if $icon == "trash-2" { p.bad } else { p.text })
                             .min_w_0()
-                            .truncate(),
+                            .truncate()
+                            .when(ancestors, |v| v.text_ellipsis_start()),
                     ),
                 );
             }};
@@ -1185,6 +1196,20 @@ impl Rusth {
                     a.store();
                 });
             }
+            Popup::Ancestors(hidden) => {
+                if let Some(t) = self.current() {
+                    for (i, _) in t
+                        .path
+                        .match_indices('/')
+                        .filter(|(i, _)| *i > 0)
+                        .take(hidden)
+                    {
+                        let path = t.path[..i].to_owned();
+                        item!(path.clone(), "folder", move |a, _, _| a
+                            .browse(id, path.clone()));
+                    }
+                }
+            }
             Popup::Files => {
                 if self
                     .current()
@@ -1203,6 +1228,15 @@ impl Rusth {
                             a.copy(t.path.clone(), c)
                         }
                     );
+                }
+                if self.current().is_some_and(|t| !t.tasks.is_empty()) {
+                    item!("任务记录", "list", move |a, w, c| {
+                        if let Some(t) = a.tab(id) {
+                            t.tasks_open = true;
+                        }
+                        a.editing_path = false;
+                        w.focus(&a.file_focus, c);
+                    });
                 }
                 let synced =
                     self.prefs.follow && self.current().is_some_and(Session::at_terminal_directory);

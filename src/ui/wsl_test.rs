@@ -196,9 +196,12 @@ fn panel_mouse(step: usize, w: &mut Window, cx: &mut App) {
         73 => (938., 140., Some(Left)), // More
         75 => return press(w, cx, "文件"),
         94 => return press(w, cx, "撤销"),
-        98 => return press(w, cx, "task-center"),
         99 => return press(w, cx, "重试传输"),
-        102 => return press(w, cx, "clear-tasks"),
+        102 => {
+            press(w, cx, "更多远程文件操作");
+            press(w, cx, "任务记录");
+            return press(w, cx, "clear-tasks");
+        }
         _ => return,
     };
     let position = point(px(x), px(y));
@@ -1187,8 +1190,9 @@ impl Rusth {
                 self.send("printf retry > batch-retry.txt\r");
             }
             99 => {
-                wait!(prompt && screen.contains("batch-retry.txt") && t.unwrap().tasks_open);
-                capture = Some("task-center");
+                wait!(prompt && screen.contains("batch-retry.txt"));
+                assert!(t.unwrap().transfer_failure().is_some());
+                capture = Some("transfer-failed");
                 fs::write(run.root.join("retry.txt"), b"previous").unwrap();
             }
             100 => {
