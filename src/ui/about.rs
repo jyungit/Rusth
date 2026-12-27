@@ -53,81 +53,78 @@ impl Rusth {
                     .aria_label(concat!("v", env!("CARGO_PKG_VERSION"), "，检查更新"))
                     .h(px(28.))
                     .px(px(6.))
-                    .mr(px(-6.))
+                    .ml(px(-6.))
                     .rounded(px(6.))
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text))
-                    .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.accent)))
+                    .text_color(rgb(p.accent))
+                    .hover(move |s| s.bg(rgb(p.hover)))
                     .child(VERSION)
                     .into_any_element()
             }
         }
     }
 
-    pub(super) fn about(&self, w: &Window, cx: &Context<Self>) -> Div {
+    fn about_link(
+        &self,
+        cx: &Context<Self>,
+        name: &'static str,
+        url: SharedString,
+        icon: Option<&'static str>,
+        color: u32,
+    ) -> Stateful<Div> {
         let p = self.p;
-        let date = env!("RUSTH_RELEASE_DATE");
-        let link = |name: &'static str, url: SharedString, color| {
-            let hint = url.clone();
-            action(cx, name, move |_, _, c| c.open_url(&url))
-                .aria_label(name)
-                .role(Role::Link)
-                .h(px(28.))
-                .gap(px(5.))
-                .px(px(6.))
-                .rounded(px(6.))
-                .text_color(rgb(color))
-                .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.accent)))
-                .tooltip(move |_, c| c.new(|_| Hint(hint.clone(), p)).into())
+        let hint = url.clone();
+        let button = action(cx, name, move |_, _, c| c.open_url(&url))
+            .aria_label(name)
+            .role(Role::Link)
+            .rounded(px(6.))
+            .text_color(rgb(color))
+            .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.accent)))
+            .tooltip(move |_, c| c.new(|_| Hint(hint.clone(), p)).into());
+        let arrow = ico("arrow-up-right", 12., p.accent);
+        if let Some(icon) = icon {
+            button
+                .group("about-link")
+                .h(px(34.))
+                .px(px(10.))
+                .child(
+                    ico(icon, 15., color)
+                        .mr(px(10.))
+                        .group_hover("about-link", move |s| s.text_color(rgb(p.accent))),
+                )
                 .child(name)
-                .child(ico("external-link", 12., color))
-        };
-        let detail = |name| {
-            row()
-                .h(px(33.))
-                .child(label(name, 13., p.dim))
                 .child(spacer())
-        };
-        let mark = row()
-            .size(px(66.))
-            .rounded(px(15.))
-            .justify_center()
-            .bg(rgb(0x17191f))
-            .child(views::logo(42., rgb(0xf2f6f9), rgb(0x40e8b1)));
-        let identity = col()
-            .items_center()
-            .gap(px(4.))
-            .child(mark)
-            .child(
-                label("Rusth", 25., p.text)
-                    .mt(px(7.))
-                    .line_height(px(32.))
-                    .font_weight(FontWeight::BOLD),
-            )
-            .child(label("Windows 原生 SSH 终端与 SFTP 文件管理器", 13., p.dim));
-        let details = col()
-            .child(detail("版本").child(self.version_control(cx)))
-            .child(detail("发布日期").child(label(
-                if date.is_empty() {
-                    "尚未发布"
-                } else {
-                    date
-                },
-                13.,
-                p.text,
-            )))
-            .child(
-                detail("官方网站").child(
-                    link(
-                        WEBSITE.trim_start_matches("https://"),
-                        WEBSITE.into(),
-                        p.accent,
-                    )
-                    .mr(px(-6.)),
-                ),
-            );
-        let notice = match &self.update_status {
+                .child(
+                    arrow
+                        .opacity(0.)
+                        .group_hover("about-link", |s| s.opacity(1.)),
+                )
+        } else {
+            button
+                .h(px(28.))
+                .gap(px(4.))
+                .px(px(6.))
+                .child(name)
+                .child(arrow)
+        }
+    }
+
+    fn update_notice(&self, cx: &Context<Self>) -> Option<Div> {
+        let p = self.p;
+        let link = |name, url| self.about_link(cx, name, url, None, p.accent);
+        let notice = row()
+            .flex_shrink_0()
+            .flex_wrap()
+            .justify_between()
+            .text_size(px(12.))
+            .mx(px(18.))
+            .mb(px(18.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(9.))
+            .bg(Hsla::from(rgb(p.accent)).opacity(0.08));
+        match &self.update_status {
             Status::Available(version, package) => {
                 let download = match package {
                     Package::Installer => "下载安装包",
@@ -135,56 +132,114 @@ impl Rusth {
                     Package::Unknown => "选择下载包",
                 };
                 Some(
-                    col()
-                        .bg(Hsla::from(rgb(p.accent)).opacity(0.08))
-                        .rounded(px(9.))
-                        .px(px(13.))
-                        .py(px(9.))
-                        .gap(px(4.))
+                    notice
                         .child(
-                            row()
-                                .h(px(23.))
-                                .gap(px(6.))
-                                .child(ico("arrow-up", 15., p.accent))
-                                .child(
-                                    label(format!("发现新版本 v{version}"), 13., p.text)
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                ),
+                            row().gap(px(5.)).child(ico("arrow-up", 15., p.text)).child(
+                                label(format!("发现新版本 v{version}"), 13., p.text)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
                         )
                         .child(
                             row()
-                                .justify_between()
                                 .mx(px(-6.))
+                                .gap(px(12.))
                                 .when(*package != Package::Unknown, |s| {
                                     s.child(link(
                                         "查看更新内容",
                                         update::release_url(version).into(),
-                                        p.dim,
                                     ))
                                 })
-                                .child(link(download, package.url(version).into(), p.accent)),
+                                .child(link(download, package.url(version).into())),
                         ),
                 )
             }
             Status::Failed(reason) => Some(
-                row()
-                    .justify_between()
+                notice
+                    .py(px(8.))
                     .child(label(*reason, 12., p.dim))
-                    .child(link("查看发布页", update::LATEST.into(), p.accent).mr(px(-6.))),
+                    .child(link("查看发布页", update::LATEST.into()).mr(px(-6.))),
             ),
             _ => None,
-        };
-        let links = row()
+        }
+    }
+
+    pub(super) fn about(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let date = env!("RUSTH_RELEASE_DATE");
+        let notice = self.update_notice(cx);
+        let identity = col()
+            .flex_1()
+            .min_w_0()
+            .pt(px(30.))
+            .pb(px(26.))
+            .pl(px(28.))
+            .pr(px(14.))
+            .child(
+                row()
+                    .gap(px(1.))
+                    .child(views::logo(28., rgb(p.text), rgb(p.logo_prompt)).mt(px(2.)))
+                    .child(
+                        label("usth", 36., p.text)
+                            .line_height(px(41.))
+                            .font_weight(FontWeight::BOLD),
+                    ),
+            )
+            .child(
+                label(
+                    "适用于 Windows 的\n原生 SSH 终端与 SFTP 文件管理器",
+                    13.,
+                    p.dim,
+                )
+                .mt(px(10.))
+                .line_height(px(21.)),
+            )
+            .child(
+                row()
+                    .mt(px(20.))
+                    .gap(px(6.))
+                    // Reserve the same space for the version and transient check results.
+                    .child(
+                        row()
+                            .min_w(px(59.))
+                            .h(px(28.))
+                            .child(self.version_control(cx)),
+                    )
+                    .child(label(
+                        if date.is_empty() {
+                            "尚未发布"
+                        } else {
+                            date
+                        },
+                        12.5,
+                        p.dim,
+                    )),
+            );
+        let link = |name, url, icon, color| self.about_link(cx, name, url, Some(icon), color);
+        let links = col()
+            .w(px(166.))
+            .flex_shrink_0()
             .justify_center()
-            .gap(px(10.))
-            .text_size(px(12.))
-            .when(!date.is_empty(), |s| {
-                s.child(link("发布说明", RELEASE.into(), p.dim))
+            .pt(px(35.))
+            .pb(px(23.))
+            .px(px(15.))
+            .gap(px(1.))
+            .when(notice.is_none(), |v| {
+                v.bg(rgb(p.surface)).rounded_r(px(14.))
             })
-            .child(link("GitHub", REPOSITORY.into(), p.dim))
+            .child(link(
+                WEBSITE.trim_start_matches("https://"),
+                WEBSITE.into(),
+                "globe",
+                p.accent,
+            ))
+            .when(!date.is_empty(), |s| {
+                s.child(link("发布说明", RELEASE.into(), "file-text", p.dim))
+            })
+            .child(link("GitHub", REPOSITORY.into(), "code-xml", p.dim))
             .child(link(
                 concat!(env!("CARGO_PKG_LICENSE"), " 许可证"),
                 LICENSE.into(),
+                "scale",
                 p.dim,
             ));
         window_row()
@@ -206,9 +261,10 @@ impl Rusth {
                     .role(Role::Dialog)
                     .aria_label("关于 Rusth")
                     .occlude()
-                    .w(px(374.).min(w.viewport_size().width - px(32.)))
+                    .w(px(416.).min(w.viewport_size().width - px(32.)))
                     .max_h(w.viewport_size().height - px(32.))
                     .rounded(px(14.))
+                    .overflow_hidden()
                     .bg(rgb(p.popup))
                     .shadow_xl()
                     .child(
@@ -216,20 +272,21 @@ impl Rusth {
                             .id("about-body")
                             .overflow_y_scroll()
                             .min_h_0()
-                            .pt(px(30.))
-                            .pb(px(18.))
-                            .px(px(28.))
-                            .gap(px(18.))
-                            .child(identity)
-                            .child(details)
-                            .children(notice)
-                            .child(links),
+                            .child(
+                                row()
+                                    .items_stretch()
+                                    .flex_shrink_0()
+                                    .child(identity)
+                                    .child(links),
+                            )
+                            .children(notice),
                     )
                     .child(
                         self.ib(cx, "关闭弹窗", "x", false, Self::cancel_modal)
+                            .size(px(26.))
                             .absolute()
-                            .right(px(11.))
-                            .top(px(11.)),
+                            .right(px(9.))
+                            .top(px(8.)),
                     ),
             )
     }

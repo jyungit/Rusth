@@ -296,7 +296,28 @@ fn check_about(
         .unwrap()
         .save(root.join(format!("{name}.png")))
         .unwrap();
-    if name != "about-library" {
+    let site = control("rusth.cc");
+    assert!(control("about-version").right() < site.left());
+    assert!(control("关闭弹窗").bottom() <= site.top());
+    assert!(site.bottom() <= control("GitHub").top());
+    assert!(control("GitHub").bottom() <= control("MIT 许可证").top());
+    if !env!("RUSTH_RELEASE_DATE").is_empty() {
+        let notes = control("发布说明");
+        assert!(site.bottom() <= notes.top() && notes.bottom() <= control("GitHub").top());
+        let baseline = control("about-version").center().y;
+        assert!((baseline - control("MIT 许可证").center().y).abs() <= px(1.));
+    }
+    if name == "about" {
+        w.simulate_mouse_move(control("GitHub").center(), c);
+        w.draw(c).clear(c);
+        assert_eq!(control("rusth.cc"), site);
+        w.render_to_image()
+            .unwrap()
+            .save(root.join("about-link.png"))
+            .unwrap();
+        w.simulate_mouse_move(point(px(118.), px(88.)), c);
+    }
+    if matches!(name, "about" | "about-light") {
         check_update_states(view, w, c, root, name);
     }
     match name {
@@ -323,7 +344,9 @@ fn check_update_states(
 ) {
     use crate::update::{Package, Status};
     let version = control("about-version");
-    let available = |package| Status::Available(semver::Version::new(0, 3, 13), package);
+    let mut next = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    next.patch += 1;
+    let available = |package| Status::Available(next.clone(), package);
     for (state, suffix, target) in [
         (Status::Checking, "checking", None),
         (Status::Current, "current", None),
@@ -356,6 +379,7 @@ fn check_update_states(
         if let Some(label) = target {
             assert_eq!(control("about-version").right(), version.right());
             let bounds = control(label);
+            assert!(bounds.top() >= control("MIT 许可证").bottom());
             assert!(bounds.bottom() < w.viewport_size().height);
             assert!(bounds.right() < w.viewport_size().width);
         }
@@ -1261,6 +1285,7 @@ impl Rusth {
                     }
                     if step == 15 { press(w, c, "清空搜索内容"); }
                     if step == 20 {
+                        check_about(&weak.upgrade().unwrap(), w, c, &path, "about-compact");
                         check_compact_library(&weak.upgrade().unwrap(), w, c, &path);
                     }
                     if step == 26 {
