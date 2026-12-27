@@ -85,7 +85,6 @@ pub struct Agent {
 
 #[derive(Clone, Copy)]
 pub struct Grant {
-    pub automated: bool,
     pub client: Uuid,
     pub expires: Option<Instant>,
 }
@@ -486,7 +485,6 @@ mod tests {
         let (mut agent, mut term, mut input) = fixture();
         agent.control = Control::Active;
         agent.grant = Some(Grant {
-            automated: false,
             client: Uuid::new_v4(),
             expires: Some(Instant::now()),
         });

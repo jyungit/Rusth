@@ -56,7 +56,7 @@ The local MCP server is disabled by default. Rusth handles SSH login, so you can
 
 1. Click MCP at the top right of the connection library and check 启用 MCP 服务器. Open the setup guide (配置指南) to configure `rusth-mcp.exe` as a local stdio server in your client.
 2. Ask your agent to “Connect to WSL Ubuntu through Rusth, show the working directory, then release access.” Replace `WSL Ubuntu` with a saved connection name or part of a host address. You can also right-click a host card and select Agent 控制.
-3. In Standard mode an exact request for a host you opened for agent control can connect immediately. When prompted, verify the target and pairing ID. For unattended tasks, choose Automation in MCP → 权限设置, pair a trusted client and select hosts. The agent chooses local and remote paths for each transfer without folder prompts.
+3. In MCP → 权限设置, check hosts and save. All local MCP clients can connect to checked hosts, run commands, and transfer or overwrite files without further approval. Each new connection to an unchecked host requires confirmation.
 4. Use independent sessions for multiple hosts, run Bash scripts, page through command output and transfer files or directories. The agent tab lets you pause, take over, cancel transfers or stop the agent.
 
 **Only approve clients you trust.** An authorized agent can run multiple commands as the remote user and read their output. The stated purpose does not restrict those permissions. See [MCP setup and authorization](docs/usage.md#agent-终端).

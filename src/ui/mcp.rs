@@ -1,5 +1,4 @@
 use super::{agent_control::same_host, controls::*, *};
-use crate::prefs::McpMode;
 use crate::{
     agent::{Agent, Control, Event, Grant, Server},
     agent_ipc::{valid_text, Request},
@@ -19,15 +18,15 @@ struct Binding {
 pub(super) struct Peers(Vec<Binding>);
 
 impl Peers {
-    fn identify(&mut self, pipe: Uuid, peer: crate::agent::Peer, mode: McpMode) {
-        if mode != McpMode::Strict {
-            if let Some(binding) = self.0.iter_mut().find(|b| {
-                b.peer == peer && b.detached_until.is_none_or(|until| until > Instant::now())
-            }) {
-                binding.pipe = pipe;
-                binding.detached_until = None;
-                return;
-            }
+    fn identify(&mut self, pipe: Uuid, peer: crate::agent::Peer) {
+        if let Some(binding) = self
+            .0
+            .iter_mut()
+            .find(|b| b.peer == peer && b.detached_until.is_none_or(|until| until > Instant::now()))
+        {
+            binding.pipe = pipe;
+            binding.detached_until = None;
+            return;
         }
         self.0.push(Binding {
             peer,
@@ -42,13 +41,6 @@ impl Peers {
             .iter()
             .find(|b| b.pipe == pipe)
             .map_or(pipe, |b| b.owner)
-    }
-
-    fn signer(&self, owner: Uuid) -> Option<[u8; 32]> {
-        self.0
-            .iter()
-            .find(|b| b.owner == owner)
-            .and_then(|b| b.peer.signer)
     }
 
     pub(super) fn disconnected(&self, owner: Uuid) -> bool {
@@ -229,7 +221,7 @@ impl Rusth {
         let pipe = client;
         let client = self.peers.owner(pipe);
         match event {
-            Event::Identified(peer) => self.peers.identify(pipe, peer, self.prefs.mcp.mode),
+            Event::Identified(peer) => self.peers.identify(pipe, peer),
             Event::ListenerFailed => {
                 self.toggle_mcp(cx);
                 self.error("MCP 服务器意外停止，请重新启用");
@@ -241,9 +233,7 @@ impl Rusth {
                             && a.grant.is_some_and(|g| g.client == client && !g.expired())
                     })
                 });
-                let grace = active
-                    .filter(|_| self.prefs.mcp.mode != McpMode::Strict)
-                    .map(|_| Duration::from_secs(30));
+                let grace = active.map(|_| Duration::from_secs(30));
                 if !self.peers.detach(client, grace) {
                     self.revoke_client(client, w, cx);
                 }
@@ -263,7 +253,6 @@ impl Rusth {
                         t,
                         t.agent.as_ref().unwrap(),
                         &self.prefs.mcp,
-                        self.peers.signer(client),
                         client,
                         self.modal.is_some() || self.saving,
                     );
@@ -300,14 +289,16 @@ impl Rusth {
     ) -> Value {
         if matches!(req, Request::ListConnections) {
             let settings = &self.prefs.mcp;
-            let signer = self.peers.signer(client);
-            let trusted = settings.trusted(signer);
-            let connections: Vec<_> = self.connections.iter()
-                .filter(|host| trusted && settings.visible(host))
-                .map(|host| json!({"name":host.name,"host":host.host,"port":host.port,
-                    "auto_connect": settings.automatic(host,signer).is_some() && matches_manual_host(host,&self.connections,&host.name)}))
+            let connections: Vec<_> = self
+                .connections
+                .iter()
+                .filter(|host| settings.allows(host))
+                .map(|host| {
+                    json!({"name":host.name,"host":host.host,"port":host.port,
+                    "auto_connect": matches_manual_host(host,&self.connections,&host.name)})
+                })
                 .collect();
-            return json!({"connections":connections,"trusted_client":trusted});
+            return json!({"connections":connections});
         }
         // Route existing grants by pipe ownership, never by the selected tab.
         if let Some(t) = self.sessions.iter_mut().find(|s| {
@@ -373,13 +364,8 @@ impl Rusth {
             if waiting.next().is_some() {
                 return json!({"error":"多个终端正在等待，请用 rusth_request_access 指定主机","code":"ambiguous"});
             }
-            let agent = t.agent.as_mut().unwrap();
-            agent.grant = Some(Grant {
-                automated: false,
-                client,
-                expires: None,
-            });
-            return agent.respond(&mut t.term, Request::Connect);
+            let id = t.id;
+            return self.bind_waiting_agent(id, client, w, cx);
         }
         let Request::Access {
             source,
@@ -397,13 +383,11 @@ impl Rusth {
             .first()
             .filter(|c| matches_manual_host(c, &self.connections, &connection));
         if let Some(host) = exact {
-            let auto = self.prefs.mcp.automatic(host, self.peers.signer(client));
+            let allowed = self.prefs.mcp.allows(host);
             let grant = Grant {
-                automated: auto.is_some(),
                 client,
                 expires: None,
             };
-            let manual = self.prefs.mcp.mode != McpMode::Strict;
             if let Some(t) = self
                 .sessions
                 .iter_mut()
@@ -416,38 +400,30 @@ impl Rusth {
                 if agent.control != Control::Waiting || agent.grant.is_some() {
                     return json!({"error":"此目标已有其他 Agent 控制，请先结束该任务","code":"target_busy"});
                 }
-                agent.grant = Some(grant);
-                if manual {
-                    agent.control = Control::Active;
-                }
-                let response = agent.respond(&mut t.term, Request::Connect);
-                if !manual && self.modal.is_none() {
-                    let id = t.id;
-                    self.select(id, w, cx);
-                    w.activate_window();
-                }
-                cx.notify();
-                return response;
+                let id = t.id;
+                return self.bind_waiting_agent(id, client, w, cx);
             }
             let pending = self
                 .sessions
                 .iter_mut()
-                .filter(|s| same_host(&s.c, host))
+                .filter(|s| same_host(&s.c, host) && s.c.updated_at == host.updated_at)
                 .find_map(|s| s.open_agent_on_connect.as_mut())
                 .or_else(|| match &mut self.modal {
-                    Some(Modal::Password(c, Some(LoginTarget::Agent(l)))) if same_host(c, host) => {
+                    Some(Modal::Password(c, Some(LoginTarget::Agent(l))))
+                        if same_host(c, host) && c.updated_at == host.updated_at =>
+                    {
                         Some(l)
                     }
                     _ => None,
                 });
             if let Some(launch) = pending {
-                if manual && launch.grant.is_none() {
+                if allowed && launch.grant.is_none() {
                     launch.grant = Some(grant);
                     return json!({"state":"connecting"});
                 }
                 return json!({"error":"此主机正在连接，请稍后再申请","code":"target_busy"});
             }
-            if auto.is_some() && self.modal.is_none() && !self.saving {
+            if allowed && self.modal.is_none() && !self.saving {
                 self.connect_agent(
                     host.clone(),
                     Launch {
@@ -489,6 +465,32 @@ impl Rusth {
         w.activate_window();
         pending
     }
+    fn bind_waiting_agent(
+        &mut self,
+        id: Id,
+        client: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Value {
+        let tab = self.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        let allowed = self.prefs.mcp.allows(&tab.c);
+        let agent = tab.agent.as_mut().unwrap();
+        agent.grant = Some(Grant {
+            client,
+            expires: None,
+        });
+        if allowed {
+            agent.control = Control::Active;
+        }
+        let response = agent.respond(&mut tab.term, Request::Connect);
+        if !allowed && self.modal.is_none() {
+            self.select(id, w, cx);
+            w.activate_window();
+        }
+        cx.notify();
+        response
+    }
+
     pub(super) fn approve_access(
         &mut self,
         access: Access,
@@ -515,7 +517,6 @@ impl Rusth {
         }
         let seconds = DURATIONS[access.duration].1;
         let grant = Grant {
-            automated: false,
             client: access.client,
             expires: (seconds != 0).then(|| Instant::now() + Duration::from_secs(seconds)),
         };
@@ -861,7 +862,7 @@ mod tests {
 
     #[test]
     fn reconnect_requires_the_same_session_and_signer_before_expiry() {
-        use super::{McpMode, Peers};
+        use super::Peers;
         use crate::agent::Peer;
         use std::time::{Duration, Instant};
         let mut peers = Peers::default();
@@ -870,7 +871,7 @@ mod tests {
             signer: Some([2; 32]),
         };
         let pipe = Uuid::new_v4();
-        peers.identify(pipe, identity, McpMode::Standard);
+        peers.identify(pipe, identity);
         let owner = peers.owner(pipe);
         assert!(peers.detach(owner, Some(Duration::from_secs(30))));
         for other in [
@@ -888,64 +889,50 @@ mod tests {
             },
         ] {
             let next = Uuid::new_v4();
-            peers.identify(next, other, McpMode::Standard);
+            peers.identify(next, other);
             assert_ne!(peers.owner(next), owner);
         }
         let next = Uuid::new_v4();
-        peers.identify(next, identity, McpMode::Standard);
+        peers.identify(next, identity);
         assert_eq!(peers.owner(next), owner);
         assert_ne!(peers.owner(pipe), owner);
         assert!(!peers.disconnected(owner));
         peers.0[0].detached_until = Some(Instant::now());
         let late = Uuid::new_v4();
-        peers.identify(late, identity, McpMode::Automation);
+        peers.identify(late, identity);
         assert_ne!(peers.owner(late), owner);
-        let strict = Uuid::new_v4();
-        peers.identify(strict, identity, McpMode::Strict);
-        assert_ne!(peers.owner(strict), peers.owner(late));
     }
 
     #[test]
-    fn automatic_access_is_scoped_to_saved_host_client_without_time_limit() {
-        use crate::prefs::{McpMode, McpSettings, TrustedHost};
+    fn full_access_is_scoped_to_the_saved_connection() {
+        use crate::prefs::{McpSettings, TrustedHost};
         let host = host("demo-web", "10.0.0.5");
-        let mut settings = McpSettings {
-            mode: McpMode::Automation,
-            client_key: Some([1; 32]),
-            hosts: vec![TrustedHost::from(&host)],
-            ..Default::default()
+        let settings = McpSettings {
+            full_access_hosts: vec![TrustedHost::from(&host)],
         };
-        let signer = settings.client_key;
-        assert!(settings.automatic(&host, signer).is_some());
-        assert!(settings.automatic(&host, None).is_none());
-        assert!(settings.automatic(&host, Some([2; 32])).is_none());
+        assert!(settings.allows(&host));
         let mut changed = host.clone();
         changed.username = "other".into();
-        assert!(settings.automatic(&changed, signer).is_none());
+        assert!(!settings.allows(&changed));
         changed = host.clone();
         changed.updated_at = "new".into();
-        assert!(settings.automatic(&changed, signer).is_none());
-        settings.suspended.push(host.id.clone());
-        assert!(settings.automatic(&host, signer).is_none());
-        settings.suspended.clear();
-        settings.mode = McpMode::Standard;
-        assert!(settings.automatic(&host, signer).is_none());
+        assert!(!settings.allows(&changed));
+        changed = host.clone();
+        changed.id = Uuid::new_v4().to_string();
+        assert!(!settings.allows(&changed));
     }
 
     #[test]
-    fn automation_uses_paths_from_each_transfer_without_a_folder_prompt() {
+    fn only_checked_hosts_skip_transfer_and_overwrite_prompts() {
         use super::super::{mcp_settings::file_permission, Session};
         use crate::agent::{files::Approval, Agent};
         use crate::agent_ipc::FileRequest;
-        use crate::prefs::{McpMode, McpSettings, TrustedHost};
+        use crate::prefs::{McpSettings, TrustedHost};
         let tab = Session::new(1, host("demo-web", "10.0.0.5"), None);
         let client = Uuid::new_v4();
         let agent = Agent::new(1, client);
-        let mut settings = McpSettings {
-            mode: McpMode::Automation,
-            client_key: Some([1; 32]),
-            hosts: vec![TrustedHost::from(&tab.c)],
-            ..Default::default()
+        let settings = McpSettings {
+            full_access_hosts: vec![TrustedHost::from(&tab.c)],
         };
         let upload = FileRequest::LocalUpload {
             local_path: "D:/bbb/app.zip".into(),
@@ -962,25 +949,30 @@ mod tests {
             path: "/var/log/app.log".into(),
             overwrite: true,
         };
-        let decide = |req, settings: &McpSettings, signer, busy| {
-            file_permission(req, &tab, &agent, settings, signer, client, busy)
+        let overwrite = FileRequest::RusthUploadFile {
+            path: "/tmp/replace".into(),
+            content: "new".into(),
+            encoding: crate::agent_ipc::Encoding::Utf8,
+            overwrite: true,
         };
-        for request in [&upload, &directory, &download] {
+        for request in [&upload, &directory, &download, &overwrite] {
             assert!(request.validate());
             assert!(matches!(
-                decide(request, &settings, settings.client_key, true),
+                file_permission(request, &tab, &agent, &settings, client, true),
                 (Approval::Direct, None)
             ));
             assert!(matches!(
-                decide(request, &settings, None, false),
+                file_permission(
+                    request,
+                    &tab,
+                    &agent,
+                    &McpSettings::default(),
+                    client,
+                    false
+                ),
                 (Approval::Wait(_), Some(_))
             ));
         }
-        settings.suspended.push(tab.c.id.clone());
-        assert!(matches!(
-            decide(&upload, &settings, settings.client_key, false),
-            (Approval::Wait(_), Some(_))
-        ));
     }
 
     #[test]
@@ -991,23 +983,19 @@ mod tests {
             Agent,
         };
         use crate::agent_ipc::FileRequest;
-        use crate::prefs::{McpMode, McpSettings};
+        use crate::prefs::McpSettings;
         let tab = Session::new(1, host("demo-web", "10.0.0.5"), None);
         let mut agent = Agent::new(1, Uuid::new_v4());
         agent.folders.push(Folder {
             path: r"E:\build".into(),
             download: false,
         });
-        let decide = |req, mode| {
+        let decide = |req| {
             file_permission(
                 &req,
                 &tab,
                 &agent,
-                &McpSettings {
-                    mode,
-                    ..Default::default()
-                },
-                None,
+                &McpSettings::default(),
                 Uuid::new_v4(),
                 false,
             )
@@ -1018,25 +1006,19 @@ mod tests {
             overwrite: false,
         };
         assert!(matches!(
-            decide(send(r"E:\build\dist\file"), McpMode::Standard).0,
+            decide(send(r"E:\build\dist\file")).0,
             Approval::Direct
         ));
         assert!(matches!(
-            decide(send(r"E:\build-old\file"), McpMode::Standard).0,
+            decide(send(r"E:\build-old\file")).0,
             Approval::Wait(_)
         ));
-        let (strict, prompt) = decide(send(r"E:\build\file"), McpMode::Strict);
-        assert!(matches!(strict, Approval::Wait(_)));
-        assert!(prompt.unwrap().folder.is_none());
         let download = FileRequest::RusthDownloadFile {
             path: "/tmp/file".into(),
             local_path: r"E:\build\file".into(),
             overwrite: false,
         };
-        assert!(matches!(
-            decide(download, McpMode::Standard).0,
-            Approval::Wait(_)
-        ));
+        assert!(matches!(decide(download).0, Approval::Wait(_)));
     }
 
     #[test]

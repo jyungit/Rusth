@@ -22,40 +22,14 @@ struct Channel {
     check_required: bool,
 }
 
-fn identity(
-    key: &Ed25519KeyPair,
-    trusted: Option<&Ed25519KeyPair>,
-    nonce: [u8; 32],
-) -> agent_ipc::Identity {
+fn identity(key: &Ed25519KeyPair, nonce: [u8; 32]) -> agent_ipc::Identity {
     let session = key.public_key().as_ref().try_into().unwrap();
     let message = agent_ipc::challenge(&nonce, &session);
     agent_ipc::Identity {
         session,
         signature: key.sign(&message).as_ref().to_vec(),
-        client: trusted.map(|signer| {
-            (
-                signer.public_key().as_ref().try_into().unwrap(),
-                signer.sign(&message).as_ref().to_vec(),
-            )
-        }),
+        client: None,
     }
-}
-
-fn configured_key() -> io::Result<Option<Ed25519KeyPair>> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    let Some(encoded) = std::env::var_os("RUSTH_MCP_KEY") else {
-        return Ok(None);
-    };
-    let bad = || {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "RUSTH_MCP_KEY 无效，请重新复制 Rusth 的客户端配置",
-        )
-    };
-    let der = STANDARD
-        .decode(encoded.to_str().ok_or_else(bad)?)
-        .map_err(|_| bad())?;
-    Ok(Some(Ed25519KeyPair::from_pkcs8(&der).map_err(|_| bad())?))
 }
 
 impl Channel {
@@ -72,7 +46,6 @@ impl Channel {
         })
     }
     async fn open(&mut self) -> io::Result<()> {
-        let trusted = configured_key()?;
         let dir = std::env::var_os("RUSTH_PROFILE")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -85,7 +58,7 @@ impl Channel {
             .open(pipe_name(&dir)?)?;
         agent_ipc::write(&mut pipe, &Request::Hello).await?;
         let nonce: [u8; 32] = agent_ipc::read(&mut pipe).await?;
-        agent_ipc::write(&mut pipe, &identity(&self.key, trusted.as_ref(), nonce)).await?;
+        agent_ipc::write(&mut pipe, &identity(&self.key, nonce)).await?;
         self.pipe = Some(pipe);
         Ok(())
     }

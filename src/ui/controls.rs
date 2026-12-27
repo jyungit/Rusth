@@ -524,7 +524,7 @@ impl Rusth {
             }
             Modal::EnableMcp(..) => {
                 ok = "启用并继续";
-                body = body.child("启用后，本机 AI 客户端可以向 Rusth 申请操作远程主机。手动开启 Agent 控制后，精确匹配的申请将直接授权。可在连接库的 MCP 菜单中关闭。");
+                body = body.child("启用后，所有本机 MCP 客户端可直接操作授权列表中勾选的主机。连接其他主机时需要你确认。");
                 "启用 MCP 服务器？"
             }
             Modal::AgentGuide { bridge, copied } => {
@@ -951,7 +951,7 @@ impl Rusth {
                         ),
                     )
                     .child(label(
-                        "经你授权，AI 客户端可以通过 Rusth 在远程主机上执行命令、读取输出、读取和上传文件。",
+                        "本机 AI 客户端可通过 Rusth 执行命令和传输文件。勾选的主机拥有全部 MCP 权限。",
                         13.,
                         p.dim,
                     ))
@@ -987,11 +987,11 @@ impl Rusth {
                             )
                             .child(self.btn(cx, "配置指南", ButtonKind::Secondary, Self::show_agent_guide)),
                     )
-                    .child(row().justify_between().child(label(match self.prefs.mcp.mode {
-                        prefs::McpMode::Strict=>"严格模式",
-                        prefs::McpMode::Standard=>"标准模式",
-                        prefs::McpMode::Automation=>"自动化模式"
-                    },12.,p.dim)).child(self.btn(cx,"权限设置",ButtonKind::Secondary,Self::show_mcp_settings)));
+                    .child(
+                        row().justify_between()
+                        .child(label(format!("全权限主机 · {} 台", self.prefs.mcp.full_access_hosts.len()), 13., p.dim))
+                        .child(self.btn(cx, "权限设置", ButtonKind::Secondary, Self::show_mcp_settings)),
+                    );
             }
             Popup::Settings => {
                 menu = menu.child(

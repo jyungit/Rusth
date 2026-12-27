@@ -1,15 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum McpMode {
-    Strict,
-    #[default]
-    Standard,
-    Automation,
-}
-
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedHost {
     pub id: String,
@@ -34,31 +25,14 @@ impl From<&rusth_core::ConnectionInfo> for TrustedHost {
 #[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpSettings {
-    pub mode: McpMode,
-    pub client_key: Option<[u8; 32]>,
-    pub hosts: Vec<TrustedHost>,
-    pub suspended: Vec<String>,
+    // Legacy "hosts" only shared metadata with a specific client. Never
+    // silently upgrade that list to full access for every local MCP client.
+    pub full_access_hosts: Vec<TrustedHost>,
 }
 
 impl McpSettings {
-    pub fn trusted(&self, client: Option<[u8; 32]>) -> bool {
-        client.is_some() && self.client_key == client
-    }
-
-    pub fn visible(&self, host: &rusth_core::ConnectionInfo) -> bool {
-        self.hosts.contains(&TrustedHost::from(host))
-    }
-
-    pub fn automatic(
-        &self,
-        host: &rusth_core::ConnectionInfo,
-        signer: Option<[u8; 32]>,
-    ) -> Option<()> {
-        (self.mode == McpMode::Automation
-            && self.trusted(signer)
-            && self.visible(host)
-            && !self.suspended.contains(&host.id))
-        .then_some(())
+    pub fn allows(&self, host: &rusth_core::ConnectionInfo) -> bool {
+        self.full_access_hosts.contains(&TrustedHost::from(host))
     }
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -244,14 +218,31 @@ mod tests {
     }
 
     #[test]
-    fn old_profiles_default_to_standard_without_trust() {
-        let mut old: Prefs = serde_json::from_str(r#"{"mcp_enabled":true}"#).unwrap();
-        assert_eq!(old.mcp.mode, McpMode::Standard);
-        assert!(old.mcp.hosts.is_empty() && old.mcp.client_key.is_none());
-        old.mcp.mode = McpMode::Strict;
+    fn old_profiles_require_explicit_full_access() {
+        let host = TrustedHost {
+            id: "id".into(),
+            address: "demo".into(),
+            port: 22,
+            user: "test".into(),
+            updated_at: "1".into(),
+        };
+        let mut prefs: Prefs = serde_json::from_str(r#"{"mcp_enabled":true}"#).unwrap();
+        assert!(prefs.mcp.full_access_hosts.is_empty());
+        for mode in ["strict", "standard", "automation"] {
+            prefs = serde_json::from_value(serde_json::json!({
+                "mcp_enabled":true,
+                "mcp":{"mode":mode,"client_key":vec![1; 32],"hosts":[host]}
+            }))
+            .unwrap();
+            assert!(prefs.mcp_enabled && prefs.mcp.full_access_hosts.is_empty());
+        }
+        prefs.mcp.full_access_hosts.push(host);
         let dir = tempfile::tempdir().unwrap();
-        old.save(dir.path()).unwrap();
-        assert!(Prefs::load(dir.path()).unwrap().mcp == old.mcp);
+        prefs.save(dir.path()).unwrap();
+        assert!(Prefs::load(dir.path()).unwrap().mcp == prefs.mcp);
+        let saved = serde_json::to_value(&prefs.mcp).unwrap();
+        assert_eq!(saved.as_object().unwrap().len(), 1);
+        assert!(saved["full_access_hosts"].is_array());
     }
     #[test]
     fn theme_index_migrates_once_to_the_reordered_list() {
@@ -263,22 +254,6 @@ mod tests {
             assert_eq!(Prefs::load(dir.path()).unwrap().theme, new);
             assert_eq!(Prefs::load(dir.path()).unwrap().theme, new);
         }
-    }
-    #[test]
-    fn automation_has_no_time_limit() {
-        let settings: McpSettings = serde_json::from_value(serde_json::json!({
-            "mode": "automation",
-            "upload_dirs": ["D:/aaa"],
-            "download_dirs": [],
-            "until": u64::MAX,
-            "client_key": vec![1; 32]
-        }))
-        .unwrap();
-        assert_eq!(settings.client_key, Some([1; 32]));
-        let saved = serde_json::to_value(&settings).unwrap();
-        assert!(saved.get("upload_dirs").is_none());
-        assert!(saved.get("download_dirs").is_none());
-        assert!(saved.get("until").is_none());
     }
     #[test]
     fn shell_paths() {

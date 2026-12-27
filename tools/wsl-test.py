@@ -30,10 +30,10 @@ def check_agent(profile):
         if (profile/'mcp-ready').exists():
             break
         time.sleep(.08)
-    key = (profile/'client-test-key').read_text(encoding='utf-8')
-    (profile/'client-test-key').unlink()
+    env = dict(os.environ, RUSTH_PROFILE=str(profile))
+    env.pop('RUSTH_MCP_KEY', None)
     with sp.Popen([args.bridge], stdin=sp.PIPE, stdout=sp.PIPE,
-                  encoding='utf-8', env=dict(os.environ, RUSTH_PROFILE=str(profile), RUSTH_MCP_KEY=key)) as mcp:
+                  encoding='utf-8', env=env) as mcp:
         def rpc(method, **params):
             mcp.stdin.write(json.dumps(dict(jsonrpc='2.0', id=1, method=method, params=params))+'\n')
             mcp.stdin.flush()
@@ -61,6 +61,7 @@ def check_agent(profile):
         assert rpc('initialize', protocolVersion='2025-06-18', clientInfo={'name':'Codex','version':'test'})['protocolVersion'] == '2025-06-18'
         assert len(rpc('tools/list')['tools']) == 17
         await_ui('mcp-ready')
+        assert not call('list_connections')['connections']
         assert 'error' in call('request_access', connection='unknown', purpose='测试')
         assert call('request_access', connection='WSL Ubuntu', purpose='拒绝测试')['state'] == 'pending_approval'
         assert 'error' in call('execute', command='echo denied')
@@ -141,10 +142,11 @@ def check_agent(profile):
         result = sp.run([args.bridge], input=other+'\n', encoding='utf-8', capture_output=True,
                         env=dict(os.environ, RUSTH_PROFILE=str(profile)), check=True, timeout=8)
         assert json.loads(result.stdout)['result']['isError']
-        untrusted = json.dumps(dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name='rusth_list_connections', arguments={})))
-        result = sp.run([args.bridge], input=untrusted+'\n', encoding='utf-8', capture_output=True,
+        listing = json.dumps(dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name='rusth_list_connections', arguments={})))
+        result = sp.run([args.bridge], input=listing+'\n', encoding='utf-8', capture_output=True,
                         env=dict(os.environ, RUSTH_PROFILE=str(profile)), check=True, timeout=8)
-        assert not json.loads(json.loads(result.stdout)['result']['content'][0]['text'])['connections']
+        shared = json.loads(json.loads(result.stdout)['result']['content'][0]['text'])['connections']
+        assert {c['name'] for c in shared if c['auto_connect']} == {'WSL Ubuntu', 'WSL Backup'}
         assert call('status')['state'] == 'ready'
         backup = call('request_access', connection='WSL Backup', purpose='并行测试')
         assert backup['state']=='connecting', backup
@@ -159,9 +161,10 @@ def check_agent(profile):
         (profile/'automated').touch()
         await_ui('manual-ready')
         direct = call('request_access',connection='WSL Ubuntu',purpose='手动指定的终端')
-        assert direct['state'] in ('ready','connecting'),direct
+        assert direct['state'] == 'pending_approval', direct
+        (profile/'manual-pair').write_text(direct['pairing_id'], encoding='utf-8')
         wait('status','ready')
-        # Standard mode still asks for local file access.
+        # Unchecked hosts still require local file approval.
         job = call('upload_file',local_path=str(receive/'copy.bin'),path=home+'/outside.bin')
         assert job['state'] == 'pending_approval', job
         assert not call('status')['can_release']
@@ -186,16 +189,16 @@ def check_agent(profile):
         assert call('read_file',path=home+'/two.txt')['content']=='second'
         assert call('release')['state']=='released'
         (profile/'manual-done').touch()
-        await_ui('strict-ready')
-        strict = call('request_access', connection='WSL Ubuntu', purpose='严格模式配对')
-        assert strict['state'] == 'pending_approval', strict
+        await_ui('overwrite-ready')
+        access = call('request_access', connection='WSL Ubuntu', purpose='覆盖文件测试')
+        assert access['state'] == 'pending_approval', access
         assert 'error' in call('read_file', path=demo+'/hello.py')
-        (profile/'strict-pair').write_text(strict['pairing_id'], encoding='utf-8')
+        (profile/'overwrite-pair').write_text(access['pairing_id'], encoding='utf-8')
         wait('status', 'ready')
         job = call('upload_file', path=home+'/one.txt', content='changed', overwrite=True)
         assert job['state'] == 'pending_approval', job
         assert call('release',force=True)['state']=='released'
-        (profile/'strict-done').touch()
+        (profile/'overwrite-done').touch()
         await_ui('agent-waiting.png')
         pairing = wait('connect', 'pending_approval')
         assert set(pairing) == {'state', 'pairing_id','session_id'}

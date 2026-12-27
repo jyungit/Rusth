@@ -125,7 +125,7 @@ impl Rusth {
             ))
             .child(step(
                 "3   查看授权状态",
-                "仅在收到授权提示时核对配对码和目标主机。标准模式下，右键开启控制后精确指定主机即可直接连接。可在「权限设置」管理可信客户端和主机。",
+                "在「权限设置」勾选主机并保存，即可免确认执行命令和传输文件。连接未勾选的主机时，请核对配对码和目标主机。",
             ))
     }
     fn focus_existing_agent(
@@ -169,7 +169,12 @@ impl Rusth {
         let parent = self
             .sessions
             .iter_mut()
-            .filter(|t| t.agent.is_none() && t.failed.is_none() && same_host(&t.c, &host))
+            .filter(|t| {
+                t.agent.is_none()
+                    && t.failed.is_none()
+                    && same_host(&t.c, &host)
+                    && t.c.updated_at == host.updated_at
+            })
             .max_by_key(|t| t.term.online);
         if let Some(t) = parent {
             let id = t.id;
@@ -243,33 +248,7 @@ impl Rusth {
             }
         }
     }
-    pub(super) fn suspend_automation(&mut self, id: Id) {
-        if self.prefs.mcp.mode != prefs::McpMode::Automation {
-            return;
-        }
-        let Some(host) = self
-            .sessions
-            .iter()
-            .find(|s| {
-                s.agent
-                    .as_ref()
-                    .is_some_and(|a| (s.id == id || a.parent == id) && a.locked())
-                    || s.id == id && s.open_agent_on_connect.is_some()
-            })
-            .map(|s| &s.c)
-        else {
-            return;
-        };
-        if self.prefs.mcp.visible(host) && !self.prefs.mcp.suspended.contains(&host.id) {
-            self.prefs.mcp.suspended.push(host.id.clone());
-            self.store();
-            self.note("已暂停此主机的自动授权。可在 MCP 权限设置中重新启用。");
-        }
-    }
     pub(super) fn change_control(&mut self, id: Id, control: Control, cx: &mut Context<Self>) {
-        if matches!(control, Control::Manual | Control::Stopped) {
-            self.suspend_automation(id);
-        }
         let Some(t) = self.tab(id) else { return };
         let Some(a) = &mut t.agent else { return };
         use Control::*;
@@ -305,13 +284,10 @@ impl Rusth {
             ),
             Manual => ("手动控制 · Agent 授权已结束".into(), p.dim),
             _ if !a.output.ready => ("正在启动 Bash 终端…".into(), p.info),
-            Waiting if self.prefs.mcp.mode == prefs::McpMode::Strict => {
-                ("等待 Agent 连接 · 需核对配对码".into(), p.info)
+            Waiting if self.prefs.mcp.allows(&t.c) => {
+                ("等待 Agent 连接 · 已授予全部权限".into(), p.info)
             }
-            Waiting => (
-                "等待 Agent 连接 · 精确匹配此主机的申请将直接授权".into(),
-                p.info,
-            ),
+            Waiting => ("等待 Agent 连接 · 需核对配对码".into(), p.info),
             Pending => (
                 format!(
                     "核对配对码 {} · 允许执行命令、读取输出、读取和上传文件",

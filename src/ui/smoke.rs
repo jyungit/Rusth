@@ -168,26 +168,54 @@ fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
         })
     ));
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
-    view.update(c, |app, c| app.show_mcp_settings(w, c));
-    w.draw(c).clear(c);
+    press(w, c, "MCP 服务器");
+    press(w, c, "权限设置");
+    press(w, c, "share-host-0");
+    assert!(view.read(c).prefs.mcp.full_access_hosts.is_empty());
     w.render_to_image()
         .unwrap()
         .save(root.join("mcp-permissions.png"))
         .unwrap();
-    view.update(c, |app, c| {
-        if let Some(Modal::McpSettings(settings)) = &mut app.modal {
-            settings.mode = prefs::McpMode::Automation;
-        }
-        app.confirm(false, w, c);
-        assert!(!app.form_error.is_empty());
-        assert_eq!(app.prefs.mcp.mode, prefs::McpMode::Standard);
-    });
-    w.draw(c).clear(c);
-    w.render_to_image()
+    press(w, c, "保存");
+    assert!(Prefs::load(root)
         .unwrap()
-        .save(root.join("mcp-automation.png"))
-        .unwrap();
-    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+        .mcp
+        .allows(&view.read(c).connections[0]));
+    view.update(c, |a, c| {
+        use crate::{
+            agent::{Control, Event},
+            agent_ipc::Request,
+        };
+        let parent = a.sessions[0].id;
+        a.open_agent(parent, w, c);
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        a.agent_event(
+            a.mcp.as_ref().unwrap().id,
+            uuid::Uuid::new_v4(),
+            Event::Request(Request::Connect, tx),
+            w,
+            c,
+        );
+        let reply = rx.try_recv().unwrap();
+        assert!(matches!(
+            reply["state"].as_str(),
+            Some("connecting" | "ready")
+        ));
+        assert!(a.sessions[1].agent.as_ref().unwrap().control == Control::Active);
+        a.show_mcp_settings(w, c);
+    });
+    press(w, c, "share-host-0");
+    press(w, c, "取消");
+    assert!(view.read(c).prefs.mcp.allows(&view.read(c).connections[0]));
+    view.update(c, |a, c| a.show_mcp_settings(w, c));
+    press(w, c, "share-host-0");
+    press(w, c, "保存");
+    assert!(Prefs::load(root).unwrap().mcp.full_access_hosts.is_empty());
+    view.update(c, |a, c| {
+        assert!(a.sessions[1].agent.as_ref().unwrap().grant.is_none());
+        a.close(a.sessions[1].id, w, c);
+        a.select(0, w, c);
+    });
     check_fuzzy_access(view, w, c, root);
     click(w, c, 226., 228., MouseButton::Right, 1);
     assert!(matches!(view.read(c).popup, Some((Popup::Card(_), _))));

@@ -37,7 +37,6 @@ impl Rusth {
         let Some(index) = self.sessions.iter().position(|s| s.id == id) else {
             return;
         };
-        self.suspend_automation(id);
         self.stop_children(id);
         self.sessions.remove(index);
         if self.active == id {

@@ -322,7 +322,8 @@ impl Rusth {
                                 3 if trial.agent => 125,
                                 129 => 127,
                                 126 => 130,
-                                131 => 128,
+                                131 => 135,
+                                135 => 128,
                                 127 => 132,
                                 134 => 115,
                                 7 => 124,
@@ -396,20 +397,10 @@ impl Rusth {
                 self.confirm(!run.agent, w, c);
             }
             117 => {
-                use base64::{engine::general_purpose::STANDARD, Engine};
-                use ring::signature::{Ed25519KeyPair, KeyPair};
                 wait!(self.modal.is_none() && !self.connections.is_empty());
                 assert!(self.mcp.is_none());
-                let key = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
-                let signer = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
-                self.prefs.mcp.client_key = Some(signer.public_key().as_ref().try_into().unwrap());
                 self.toggle_mcp(c);
                 assert!(self.mcp.is_some());
-                fs::write(
-                    run.root.join("client-test-key"),
-                    STANDARD.encode(key.as_ref()),
-                )
-                .unwrap();
                 fs::write(run.root.join("mcp-ready"), "ready").unwrap();
             }
             118 => {
@@ -450,16 +441,15 @@ impl Rusth {
                 backup.name = "WSL Backup".into();
                 self.connections.push(backup);
                 let mut settings = self.prefs.mcp.clone();
-                settings.hosts = self
+                settings.full_access_hosts = self
                     .connections
                     .iter()
                     .map(prefs::TrustedHost::from)
                     .collect();
-                settings.mode = prefs::McpMode::Automation;
                 self.save_mcp_settings(settings, w, c);
                 assert_eq!(
-                    Prefs::load(&run.root).unwrap().mcp.mode,
-                    prefs::McpMode::Automation
+                    Prefs::load(&run.root).unwrap().mcp.full_access_hosts.len(),
+                    2
                 );
                 fs::write(run.root.join("automation-ready"), "").unwrap();
             }
@@ -507,7 +497,8 @@ impl Rusth {
                 for id in ids {
                     self.close(id, w, c);
                 }
-                self.prefs.mcp = Default::default();
+                self.refresh_mcp_hosts();
+                assert!(self.prefs.mcp.allows(&self.connections[0]));
                 self.open_host_agent(self.connections[0].clone(), w, c);
             }
             126 => {
@@ -527,6 +518,7 @@ impl Rusth {
                 };
                 assert_eq!(result, "Ok(())");
                 assert!(t.unwrap().agent.as_ref().unwrap().control == Control::Manual);
+                self.save_mcp_settings(Default::default(), w, c);
                 self.close(id, w, c);
                 self.open_host_agent(self.connections[0].clone(), w, c);
             }
@@ -537,11 +529,20 @@ impl Rusth {
                     .is_some_and(|a| a.control == Control::Waiting)));
                 fs::write(run.root.join("manual-ready"), "").unwrap();
             }
+            135 => {
+                let a = t.unwrap().agent.as_ref().unwrap();
+                wait!(
+                    a.control == Control::Pending
+                        && a.output.ready
+                        && fs::read_to_string(run.root.join("manual-pair"))
+                            .is_ok_and(|pair| pair == a.pairing)
+                );
+                self.change_control(id, Control::Active, c);
+            }
             127 => {
                 wait!(run.root.join("manual-done").exists());
                 assert!(t.unwrap().agent.as_ref().unwrap().control == Control::Manual);
                 self.close(id, w, c);
-                self.prefs.mcp.mode = prefs::McpMode::Strict;
                 self.open_host_agent(self.connections[0].clone(), w, c);
             }
             132 => {
@@ -549,22 +550,21 @@ impl Rusth {
                     .agent
                     .as_ref()
                     .is_some_and(|a| a.control == Control::Waiting && a.output.ready)));
-                fs::write(run.root.join("strict-ready"), "").unwrap();
+                fs::write(run.root.join("overwrite-ready"), "").unwrap();
             }
             133 => {
                 let a = t.unwrap().agent.as_ref().unwrap();
                 wait!(
                     a.control == Control::Pending
-                        && fs::read_to_string(run.root.join("strict-pair"))
+                        && fs::read_to_string(run.root.join("overwrite-pair"))
                             .is_ok_and(|pair| pair == a.pairing)
                 );
                 self.change_control(id, Control::Active, c);
             }
             134 => {
-                wait!(run.root.join("strict-done").exists());
+                wait!(run.root.join("overwrite-done").exists());
                 assert!(t.unwrap().agent.as_ref().unwrap().control == Control::Manual);
                 self.close(id, w, c);
-                self.prefs.mcp.mode = prefs::McpMode::Standard;
                 self.select(self.sessions[1].id, w, c);
             }
             3 => {
