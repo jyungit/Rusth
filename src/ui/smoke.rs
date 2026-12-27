@@ -1,6 +1,47 @@
 //! Optional Windows integration test. Always run with an empty, isolated profile.
 use super::*;
 
+// Use the actual hit targets at the current scale, including controls inside
+// anchored and scrolling panels. The canvas is out of flow and has no hitbox.
+thread_local! {
+    static CONTROLS: std::cell::RefCell<std::collections::HashMap<String, Bounds<Pixels>>> =
+        std::cell::RefCell::default();
+}
+
+pub(super) fn start_frame() {
+    CONTROLS.with_borrow_mut(|targets| targets.clear());
+}
+
+pub(super) fn track_control(name: String) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            CONTROLS.with_borrow_mut(|targets| targets.insert(name, bounds));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn control(name: &str) -> Bounds<Pixels> {
+    CONTROLS.with_borrow(|targets| {
+        *targets
+            .get(name)
+            .unwrap_or_else(|| panic!("missing control: {name}"))
+    })
+}
+
+pub(super) fn press(w: &mut Window, c: &mut App, name: &str) {
+    w.draw(c).clear(c);
+    let at = control(name).center();
+    assert!(
+        w.bounds().size.width > at.x && w.bounds().size.height > at.y,
+        "{name} is outside the window"
+    );
+    click_modified(w, c, at, MouseButton::Left, 1, Modifiers::default());
+    w.draw(c).clear(c);
+}
+
 fn click(w: &mut Window, cx: &mut App, x: f32, y: f32, button: MouseButton, click_count: usize) {
     click_modified(
         w,
@@ -80,15 +121,7 @@ fn check_fuzzy_access(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &
         .unwrap()
         .save(root.join("agent-matches.png"))
         .unwrap();
-    let center = w.viewport_size().map(f32::from) * 0.5;
-    click(
-        w,
-        c,
-        center.width,
-        center.height + 104.,
-        MouseButton::Left,
-        1,
-    );
+    press(w, c, "access-target-1");
     assert!(matches!(&view.read(c).modal, Some(Modal::Access(access))
         if access.host().unwrap().host == "192.0.2.140" && access.reusable.is_none()));
     w.draw(c).clear(c);
@@ -96,23 +129,9 @@ fn check_fuzzy_access(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &
         .unwrap()
         .save(root.join("agent-selected.png"))
         .unwrap();
-    click(
-        w,
-        c,
-        center.width + 180.,
-        center.height - 28.,
-        MouseButton::Left,
-        1,
-    );
+    press(w, c, "重新选择");
     assert!(matches!(&view.read(c).modal, Some(Modal::Access(access)) if access.host().is_none()));
-    click(
-        w,
-        c,
-        center.width,
-        center.height + 52.,
-        MouseButton::Left,
-        1,
-    );
+    press(w, c, "access-target-0");
     view.update(c, |a, c| {
         assert!(matches!(&a.modal, Some(Modal::Access(access))
             if access.host().unwrap().id == a.connections[0].id && access.reusable == Some(a.sessions[0].id)));
@@ -130,19 +149,17 @@ fn check_fuzzy_access(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &
 }
 
 fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
-    let width = f32::from(w.viewport_size().width);
-    let right = width / 2. + (width - 60.).min(1180.) / 2.;
-    click(w, c, right - 348., 90., MouseButton::Left, 1);
+    press(w, c, "MCP 服务器");
     assert!(matches!(view.read(c).popup, Some((Popup::Mcp, _))));
     w.draw(c).clear(c);
     w.render_to_image()
         .unwrap()
         .save(root.join("mcp-menu.png"))
         .unwrap();
-    click(w, c, right - 641., 273., MouseButton::Left, 1);
+    press(w, c, "启用 MCP 服务器");
     assert!(view.read(c).prefs.mcp_enabled);
     assert!(Prefs::load(root).unwrap().mcp_enabled);
-    click(w, c, right - 388., 273., MouseButton::Left, 1);
+    press(w, c, "配置指南");
     assert!(matches!(
         view.read(c).modal,
         Some(Modal::AgentGuide {
@@ -172,14 +189,14 @@ fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
         .unwrap();
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
     check_fuzzy_access(view, w, c, root);
-    click(w, c, 226., 189., MouseButton::Right, 1);
+    click(w, c, 226., 228., MouseButton::Right, 1);
     assert!(matches!(view.read(c).popup, Some((Popup::Card(_), _))));
     w.draw(c).clear(c);
     w.render_to_image()
         .unwrap()
         .save(root.join("host-menu.png"))
         .unwrap();
-    click(w, c, 279., 249., MouseButton::Left, 1);
+    press(w, c, "Agent 控制");
     view.update(c, |a, c| {
         let parent = a.sessions[0].id;
         assert_eq!(a.sessions.len(), 2);
@@ -205,8 +222,243 @@ fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
     });
 }
 
+fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    let badge = control("ssh-latency");
+    let term = &view.read(c).current().unwrap().term;
+    assert_eq!(badge.top(), term.rect.top());
+    let grid = term.size();
+    let position = badge.center();
+    w.simulate_mouse_move(position, c);
+    w.draw(c).clear(c);
+    assert!(view.read(c).popup.is_none(), "hover must not open details");
+    for close in ["escape", "button", "outside", "close"] {
+        press(w, c, "ssh-latency");
+        assert!(matches!(
+            view.read(c).popup,
+            Some((Popup::Connection, MenuAnchor::Button(_)))
+        ));
+        assert_eq!(grid, view.read(c).current().unwrap().term.size());
+        match close {
+            "escape" => {
+                w.render_to_image()
+                    .unwrap()
+                    .save(root.join("connection-details.png"))
+                    .unwrap();
+                w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+            }
+            "button" => press(w, c, "ssh-latency"),
+            "outside" => click(w, c, 200., 300., MouseButton::Left, 1),
+            _ => press(w, c, "关闭连接详情"),
+        }
+        assert!(view.read(c).popup.is_none(), "cannot close via {close}");
+    }
+    // Avoid overwriting any terminal output. The same controls and grid remain available.
+    for (bytes, title) in [("\x1b[?1049h", true), ("\x1b[?1049l", false)] {
+        view.update(c, |a, c| {
+            let t = a.sessions.iter_mut().find(|s| s.id == a.active).unwrap();
+            t.term.write(bytes.as_bytes(), &a.prefs, a.p);
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        let moved = control("ssh-latency").top() < px(views::TITLE_BAR_HEIGHT);
+        assert_eq!(moved, title);
+    }
+}
+
+// Extra hosts exist only in the view. The fixture never writes their credentials,
+// performs network I/O, or passes them to the SSH or MCP layers.
+fn preview_hosts(template: &ConnectionInfo) -> Vec<ConnectionInfo> {
+    [
+        ("Orion", "dev", "orion.example.com"),
+        ("Staging", "deploy", "staging.example.com"),
+        ("PostgreSQL", "postgres", "10.0.1.24"),
+        ("WSL Ubuntu", "jyun", "127.0.0.1"),
+        ("东京节点", "ops", "tyo.example.com"),
+        ("构建服务器", "runner", "build.example.com"),
+        ("NAS", "admin", "192.168.1.20"),
+        ("新加坡节点", "ops", "sg.example.com"),
+        ("Raspberry Pi", "pi", "192.168.1.36"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, user, host))| ConnectionInfo {
+        id: format!("preview-{i}"),
+        name: name.into(),
+        username: user.into(),
+        host: host.into(),
+        port: if i == 3 { 2222 } else { 22 },
+        auth_method: if matches!(i, 2 | 6 | 8) {
+            AuthMethod::Password
+        } else {
+            AuthMethod::PrivateKey
+        },
+        has_saved_secret: !matches!(i, 5 | 8),
+        ..template.clone()
+    })
+    .collect()
+}
+
+fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    let image = w.render_to_image().unwrap();
+    let scale = image.width() as f32 / f32::from(w.viewport_size().width);
+    for i in 0..9 {
+        let tile = control(&format!("host-icon-{i}"));
+        let at = |fraction: f32| {
+            let x = (f32::from(tile.center().x) * scale).round() as u32;
+            let y = (f32::from(tile.top() + tile.size.height * fraction) * scale).round() as u32;
+            image.get_pixel(x, y)
+        };
+        assert_ne!(at(0.15), at(0.52), "missing landscape {i} on first draw");
+    }
+    press(w, c, "列表视图");
+    assert!(Prefs::load(root).unwrap().library_list);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("library-list.png"))
+        .unwrap();
+    press(w, c, "更多连接操作");
+    assert!(
+        matches!(&view.read(c).popup, Some((Popup::Card(h), MenuAnchor::Button(_))) if h.name == "Raspberry Pi")
+    );
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    press(w, c, "网格视图");
+    assert!(!Prefs::load(root).unwrap().library_list);
+    press(w, c, "设置");
+    press(w, c, "简约");
+    assert!(Prefs::load(root).unwrap().simple_icons);
+    press(w, c, "留白");
+    assert_eq!(Prefs::load(root).unwrap().divider, 3);
+    press(w, c, "渐淡");
+    assert_eq!(Prefs::load(root).unwrap().divider, 1);
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("library-simple.png"))
+        .unwrap();
+    press(w, c, "设置");
+    press(w, c, "像素风景");
+    assert!(!Prefs::load(root).unwrap().simple_icons);
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    press(w, c, "new-connection");
+    assert!(matches!(view.read(c).modal, Some(Modal::Form(None))));
+    press(w, c, "OpenSSH 私钥");
+    assert!(view.read(c).key);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("form-key.png"))
+        .unwrap();
+    for (key, index) in [
+        ("tab", 1),
+        ("tab", 2),
+        ("tab", 5),
+        ("tab", 3),
+        ("shift-tab", 5),
+    ] {
+        w.dispatch_keystroke(Keystroke::parse(key).unwrap(), c);
+        assert!(view.read(c).fields[index]
+            .read(c)
+            .focus_handle
+            .is_focused(w));
+    }
+    press(w, c, "密码");
+    assert!(view.read(c).fields[3].read(c).focus_handle.is_focused(w));
+    press(w, c, "保存");
+    assert!(view.read(c).fields[1].read(c).focus_handle.is_focused(w));
+    view.update(c, |a, c| {
+        a.fields[1].update(c, |f, c| f.set("host.example.com", c))
+    });
+    press(w, c, "保存");
+    assert!(view.read(c).fields[3].read(c).focus_handle.is_focused(w));
+    press(w, c, "取消");
+    assert!(view.read(c).modal.is_none());
+
+    // Switching methods must not silently discard a saved credential.
+    view.update(c, |a, c| {
+        a.show(Modal::Form(Some(a.connections[0].id.clone())), w, c)
+    });
+    assert!(view.read(c).matching_login().is_some());
+    press(w, c, "密码");
+    assert!(view.read(c).matching_login().is_none());
+    press(w, c, "保存");
+    assert!(view.read(c).form_error.contains("原有凭据"));
+    assert!(!view.read(c).saving);
+    press(w, c, "取消");
+
+    view.update(c, |a, c| {
+        a.query.update(c, |f, c| f.set("no matching host", c));
+        c.notify();
+    });
+    press(w, c, "清空搜索");
+    assert!(view.read(c).query.read(c).content.is_empty());
+    view.update(c, |a, c| {
+        a.connections = vec![a.sessions[0].c.clone()];
+        w.focus(&a.focus, c);
+        c.notify();
+    });
+    w.draw(c).clear(c);
+}
+
+fn check_compact_library(
+    view: &Entity<Rusth>,
+    w: &mut Window,
+    c: &mut App,
+    root: &std::path::Path,
+) {
+    let reduced = c.reduce_motion();
+    c.set_reduce_motion(true);
+    let session = view.update(c, |a, c| {
+        let id = a.active;
+        a.select(0, w, c);
+        a.connections = preview_hosts(&a.sessions[0].c);
+        a.connections[1].name = "集成测试 · ".repeat(16);
+        a.connections[1].host = format!("{}.example.com", "long-address".repeat(5));
+        id
+    });
+    w.simulate_mouse_move(point(px(18.), px(92.)), c);
+    w.draw(c).clear(c);
+    let left = control("host-icon-0");
+    let right = control("host-icon-1");
+    assert_eq!(left.top(), right.top());
+    assert_eq!(left.left(), control("host-icon-2").left());
+    assert!(right.right() < w.viewport_size().width);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("library-compact.png"))
+        .unwrap();
+    press(w, c, "列表视图");
+    assert_eq!(control("host-icon-0").left(), control("host-icon-1").left());
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("list-compact.png"))
+        .unwrap();
+    press(w, c, "网格视图");
+    press(w, c, "new-connection");
+    press(w, c, "OpenSSH 私钥");
+    view.update(c, |a, c| {
+        a.fields[2].update(c, |f, c| f.set("65536", c));
+        c.notify();
+    });
+    press(w, c, "保存");
+    assert!(view.read(c).form_error.contains("端口"));
+    assert!(view.read(c).fields[2].read(c).focus_handle.is_focused(w));
+    assert!(control("仅检测").bottom() + px(19.) < control("保存").top() - px(32.));
+    assert!(control("保存").bottom() < w.viewport_size().height);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("form-error.png"))
+        .unwrap();
+    press(w, c, "取消");
+    view.update(c, |a, c| {
+        a.connections = vec![a.sessions[0].c.clone()];
+        a.select(session, w, c);
+    });
+    c.set_reduce_motion(reduced);
+    w.draw(c).clear(c);
+}
+
 fn check_tab_hover(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
-    // The first tab is hovered while the second retains its centered indicator.
+    // Hovering a background tab keeps the active tab filled, with no underline.
     let tabs = &view.read(c).tab_scroll;
     let tab = tabs.bounds_for_item(0).unwrap() + tabs.offset();
     let active = tabs.bounds_for_item(1).unwrap() + tabs.offset();
@@ -225,20 +477,23 @@ fn check_tab_hover(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
         before > 0 && before.abs_diff(after) <= 1,
         "Unequal tab hover margins: {before} vs {after}"
     );
-    let y = pixel(active.bottom() - px(7.));
-    let accent = view.read(c).p.tab_accent.to_be_bytes();
-    let mut line = (pixel(active.left())..pixel(active.right()))
-        .filter(|&x| image.get_pixel(x, y).0[..3] == accent[1..]);
-    let start = line.next().expect("missing active tab indicator");
-    let end = line.next_back().unwrap();
-    assert!((start + end + 1).abs_diff(pixel(active.center().x) * 2) <= 2);
-    assert!((end - start + 1).abs_diff(pixel(px(24.))) <= 3);
+    let active_fill = view.read(c).p.tab_bg.to_be_bytes();
+    let center = pixel(active.center().x);
+    for inset in [10., 11., 12.] {
+        let y = pixel(active.bottom() - px(inset));
+        assert_eq!(image.get_pixel(center, y).0[..3], active_fill[1..]);
+    }
+    assert_ne!(hover.0[..3], active_fill[1..]);
+    assert_eq!(
+        image.get_pixel(center, pixel(active.bottom() - px(2.))),
+        image.get_pixel(0, y)
+    );
 }
 
 fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
     let first = view.read(c).sessions[0].id;
     let second = view.read(c).sessions[1].id;
-    let x = f32::from(w.viewport_size().width) - 165.;
+    let x = f32::from(control("收起侧栏 · Ctrl+B").center().x);
     let snapshot = |open: bool, w: &mut Window, c: &mut App| {
         w.simulate_mouse_move(point(px(460.), px(300.)), c);
         w.draw(c).clear(c);
@@ -248,19 +503,44 @@ fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         let image = w.render_to_image().unwrap();
         let scale = image.width() as f32 / f32::from(w.viewport_size().width);
         let pixel = |n: f32| (n * scale).round() as u32;
-        let bar = image.get_pixel(0, pixel(21.));
+        let bar = image.get_pixel(0, pixel(23.));
+        let t = &a.current().unwrap().term;
+        let term_right = w.viewport_size().width
+            - if open {
+                px(a.prefs.sidebar_width())
+            } else {
+                px(0.)
+            };
+        let map_width = if t.markers.len() > 2 && !t.alt() {
+            px(26.)
+        } else {
+            px(0.)
+        };
+        assert_eq!(t.rect.left(), px(20.));
+        assert_eq!(term_right - t.rect.right(), px(20.) + map_width);
+        assert_eq!(t.rect.top(), px(views::TITLE_BAR_HEIGHT + 14.));
+        assert_eq!(w.viewport_size().height - t.rect.bottom(), px(14.));
+        let edge = pixel(f32::from(term_right)) - 1;
+        let term = image.get_pixel(edge, image.height() - 1);
+        assert_ne!(term, bar);
+        let top_right = image.get_pixel(edge, pixel(views::TITLE_BAR_HEIGHT) + 1);
+        assert_eq!(top_right, if open { bar } else { term });
+        assert_eq!(image.get_pixel(0, pixel(views::TITLE_BAR_HEIGHT) + 1), term);
+        if !open {
+            image.save(root.join("sidebar-closed.png")).unwrap();
+        }
         // Both states keep the same outline. Only the collapsed icon has a left chevron.
-        assert_eq!(image.get_pixel(pixel(x), pixel(11.)), bar);
+        assert_eq!(image.get_pixel(pixel(x), pixel(12.)), bar);
         let ink = |range: Range<u32>| {
             range
-                .filter(|&x| image.get_pixel(x, pixel(21.)) != bar)
+                .filter(|&x| image.get_pixel(x, pixel(23.)) != bar)
                 .count()
         };
         let left = ink(pixel(x - 9.)..pixel(x));
         let right = ink(pixel(x)..pixel(x + 9.));
-        (a.current().unwrap().term.rect.size.width, left, right)
+        (t.rect.size.width + map_width, left, right)
     };
-    click(w, c, x, 21., MouseButton::Left, 1);
+    press(w, c, "收起侧栏 · Ctrl+B");
     let (wide, chevron, right) = snapshot(false, w, c);
     w.dispatch_keystroke(Keystroke::parse("ctrl-tab").unwrap(), c);
     assert_eq!(view.read(c).active, second);
@@ -322,7 +602,7 @@ async fn check_open_cancellation(
             file.set_len(64 * 1024 * 1024).unwrap();
         }
         cx.update(|w, c| {
-            click(w, c, 755., 163., MouseButton::Left, 2);
+            click(w, c, 755., 185., MouseButton::Left, 2);
             let job = view.read(c).current().unwrap().job.as_ref().unwrap();
             assert!(matches!(&job.op, Job::Open(path, false) if path == "/missing/one.txt"));
             assert!(job.cancellable);
@@ -358,7 +638,7 @@ async fn check_open_cancellation(
                                 .unwrap();
                             w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
                         } else {
-                            click(w, c, 935., 561., MouseButton::Left, 1);
+                            press(w, c, "取消操作");
                         }
                         let job = view.read(c).current().unwrap().job.as_ref().unwrap();
                         assert!(job.cancel.load(Ordering::Acquire));
@@ -383,7 +663,7 @@ async fn check_open_cancellation(
 
 fn check_context_menus(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
     click(w, c, 910., 510., MouseButton::Left, 1);
-    for (x, y, index) in [(755., 219., 2), (890., 163., 0)] {
+    for (x, y, index) in [(755., 249., 2), (890., 185., 0)] {
         click(w, c, x, y, MouseButton::Right, 1);
         let a = view.read(c);
         let t = a.current().unwrap();
@@ -402,12 +682,12 @@ fn check_context_menus(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
     }
     click(w, c, 910., 510., MouseButton::Right, 1);
     assert!(matches!(view.read(c).popup, Some((Popup::Files, _))));
-    // The status bar has no context menu.
+    // The terminal extends to the bottom, with a quiet margin outside the grid.
     click(w, c, 435., 628., MouseButton::Right, 1);
     assert!(view.read(c).popup.is_none());
 
     click(w, c, 110., 300., MouseButton::Right, 1);
-    click(w, c, 755., 219., MouseButton::Left, 1);
+    click(w, c, 755., 249., MouseButton::Left, 1);
     let a = view.read(c);
     assert!(a.popup.is_none());
     assert_eq!(a.current().unwrap().selection.cursor, Some(0));
@@ -423,10 +703,10 @@ fn check_path_dropdown(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: 
             .get(&host)
             .is_some_and(|v| v.contains(&path))
     };
-    click(w, c, 800., 102., MouseButton::Left, 1);
+    click(w, c, 800., 111., MouseButton::Left, 1);
     assert!(view.read(c).editing_path && !saved(c));
     // Even without any saved paths, the current directory has its own toggle.
-    click(w, c, 905., 143., MouseButton::Left, 1);
+    press(w, c, "toggle-favorite-0");
     assert!(saved(c) && view.read(c).editing_path);
     w.draw(c).clear(c);
     w.render_to_image()
@@ -439,7 +719,7 @@ fn check_path_dropdown(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: 
         None,
         "current directory duplicated in favorites"
     );
-    click(w, c, 905., 143., MouseButton::Left, 1);
+    press(w, c, "toggle-favorite-0");
     assert!(!saved(c));
     w.dispatch_keystroke(Keystroke::parse("ctrl-d").unwrap(), c);
     assert!(saved(c));
@@ -467,7 +747,7 @@ fn check_filtered_favorites(
         .path_input
         .clone()
         .update(c, |f, c| f.set("no-match", c));
-    click(w, c, 905., 143., MouseButton::Left, 1);
+    press(w, c, "toggle-favorite-0");
     let a = view.read(c);
     let host = a.current().unwrap().host().to_lowercase();
     assert_eq!(
@@ -478,7 +758,7 @@ fn check_filtered_favorites(
     assert_eq!(a.fav_index, None);
     // Removing another favorite must not navigate or dismiss the dropdown.
     a.path_input.clone().update(c, |f, c| f.set("", c));
-    click(w, c, 905., 174., MouseButton::Left, 1);
+    press(w, c, "toggle-favorite-1");
     let a = view.read(c);
     assert_eq!(a.prefs.favorites[&host], ["/missing"]);
     assert!(a.editing_path && a.current().unwrap().listing.is_none());
@@ -507,10 +787,8 @@ fn check_connection_overlays(
         .save(root.join("connection-failed.png"))
         .unwrap();
     // The bottom notification must leave both action buttons clickable.
-    let x = f32::from(w.viewport_size().width) / 2.;
-    let y = f32::from(w.viewport_size().height) / 2. + 92.;
-    for offset in [-80., -158.] {
-        click(w, c, x + offset, y, MouseButton::Left, 1);
+    for name in ["修改凭据", "重试"] {
+        press(w, c, name);
         assert!(matches!(view.read(c).modal, Some(Modal::Password(..))));
         w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
         assert!(view.read(c).modal.is_none());
@@ -539,9 +817,8 @@ impl Rusth {
                     if step == 2 {
                         let view = weak.upgrade().unwrap();
                         assert_eq!(view.read(c).shell_integration, ShellIntegration::Detect);
-                        let center = w.viewport_size().map(f32::from) * 0.5;
-                        for (offset, mode) in [(241., ShellIntegration::Auto), (141., ShellIntegration::Off), (191., ShellIntegration::Detect)] {
-                            click(w, c, center.width + offset, center.height + 168., MouseButton::Left, 1);
+                        for (label, mode) in [("自动", ShellIntegration::Auto), ("关闭", ShellIntegration::Off), ("仅检测", ShellIntegration::Detect)] {
+                            press(w, c, label);
                             assert_eq!(view.read(c).shell_integration, mode);
                             w.draw(c).clear(c);
                         }
@@ -556,12 +833,29 @@ impl Rusth {
                         w.render_to_image().unwrap().save(path.join(format!("{name}.png"))).unwrap();
                     }
                     eprintln!("step {step}");
-                    let width = f32::from(w.viewport_size().width);
+                    if step == 11 {
+                        check_latency(&weak.upgrade().unwrap(), w, c, &path);
+                    }
                     if step == 14 {
+                        // Capture dialogs in their settled state even when several
+                        // interactions happen in one frame.
+                        let reduced = c.reduce_motion();
+                        c.set_reduce_motion(true);
+                        check_library(&weak.upgrade().unwrap(), w, c, &path);
                         check_host_agent(&weak.upgrade().unwrap(), w, c, &path);
+                        c.set_reduce_motion(reduced);
                         w.dispatch_keystroke(Keystroke::parse("ctrl-f").unwrap(), c);
                     }
-                    if step == 15 { click(w, c, width / 2. + ((width - 60.).min(1180.) / 2.) - 18., 90., MouseButton::Left, 1); }
+                    if step == 15 { press(w, c, "清空搜索内容"); }
+                    if step == 20 {
+                        check_compact_library(&weak.upgrade().unwrap(), w, c, &path);
+                    }
+                    if step == 26 {
+                        press(w, c, "收起侧栏 · Ctrl+B");
+                        assert!(!weak.upgrade().unwrap().read(c).prefs.sidebar);
+                        press(w, c, "展开侧栏查看任务");
+                        assert!(weak.upgrade().unwrap().read(c).prefs.sidebar);
+                    }
                     if step == 38 { check_tab_hover(&weak.upgrade().unwrap(), w, c); }
                     if step == 39 { check_sidebar(&weak.upgrade().unwrap(), w, c, &path); }
                     if step == 41 { check_path_dropdown(&weak.upgrade().unwrap(), w, c, &path); }
@@ -585,7 +879,7 @@ impl Rusth {
                     }
                     weak.update(c, |a, c| {
                         match step {
-                            0 => a.prefs.theme = 1,
+                            0 => assert_eq!(a.prefs.theme, 0),
                             2 => {
                                 assert!(matches!(a.modal, Some(Modal::Form(None))));
                                 for (i, s) in ["Rusth 本地联调", "127.0.0.1", &port.to_string(), "tester", "test-password"].iter().enumerate() {
@@ -620,7 +914,8 @@ impl Rusth {
                                 assert_eq!(a.p.term, 0x282828);
                                 a.prefs.parent_single_click = false;
                                 a.select(0,w,c);
-                                a.prefs.theme = 1;
+                                a.prefs.theme = 0;
+                                a.connections = preview_hosts(&a.connections[0]);
                             }
                             14 => {
                                 assert!(a.query.read(c).focus_handle.is_focused(w));
@@ -812,23 +1107,23 @@ impl Rusth {
                     match step {
                         11 => {
                             w.render_to_image().unwrap().save(path.join("light-session.png")).unwrap();
-                            click(w, c, width - 136., 21., MouseButton::Left, 1);
+                            press(w, c, "设置");
                             w.draw(c).clear(c);
                         }
                         12 => {
                             // Theme order: Midnight, Dark Pine, Sandalwood, Morning Mountain.
-                            click(w, c, width - 246., 101., MouseButton::Left, 1);
+                            press(w, c, "墨松");
                             assert_eq!(Prefs::load(&path).unwrap().theme, 1);
                             w.draw(c).clear(c);
                             w.render_to_image().unwrap().save(path.join("ayu-settings.png")).unwrap();
-                            click(w, c, width - 202., 101., MouseButton::Left, 1);
+                            press(w, c, "檀木");
                             assert_eq!(Prefs::load(&path).unwrap().theme, 2);
                             w.draw(c).clear(c);
                             w.render_to_image().unwrap().save(path.join("gruvbox-settings.png")).unwrap();
-                            click(w, c, width - 158., 273., MouseButton::Left, 1);
+                            press(w, c, "单击");
                             w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
                         }
-                        13 => w.simulate_mouse_move(point(px(460.), px(300.)), c),
+                        13 => w.simulate_mouse_move(point(px(90.), px(180.)), c),
                         35 => {
                             // Capture the progress panel before the local server replies.
                             w.draw(c).clear(c);
@@ -841,16 +1136,16 @@ impl Rusth {
                             w.render_to_image().unwrap().save(path.join(name)).unwrap();
                             if step == 40 { w.simulate_mouse_move(point(px(664.), px(102.)), c); }
                         }
-                        41 | 43 => click(w, c, 640., 135., MouseButton::Left, 1),
-                        42 => click(w, c, 640., 135., MouseButton::Left, 2),
+                        41 | 43 => click(w, c, 640., 153., MouseButton::Left, 1),
+                        42 => click(w, c, 640., 153., MouseButton::Left, 2),
                         44 => click(w, c, 930., 578., MouseButton::Right, 1),
-                        45 => click(w, c, 805., 550., MouseButton::Left, 1),
-                        47 => click(w, c, 920., 143., MouseButton::Left, 1),
-                        51 => click(w,c,755.,163.,MouseButton::Left,1),
-                        52 => click_modified(w,c,point(px(755.),px(219.)),MouseButton::Left,1,Modifiers::control()),
-                        53 => click(w,c,755.,163.,MouseButton::Right,1),
-                        54 => click_modified(w,c,point(px(755.),px(163.)),MouseButton::Left,1,Modifiers::shift()),
-                        55 => click(w,c,918.,598.,MouseButton::Left,1),
+                        45 => press(w, c, "跟随终端目录"),
+                        47 => press(w, c, "重试"),
+                        51 => click(w,c,755.,185.,MouseButton::Left,1),
+                        52 => click_modified(w,c,point(px(755.),px(249.)),MouseButton::Left,1,Modifiers::control()),
+                        53 => click(w,c,755.,185.,MouseButton::Right,1),
+                        54 => click_modified(w,c,point(px(755.),px(185.)),MouseButton::Left,1,Modifiers::shift()),
+                        55 => press(w,c,"task-center"),
                         56 => { w.dispatch_keystroke(Keystroke::parse("escape").unwrap(),c); }
                         _ => (),
                     }

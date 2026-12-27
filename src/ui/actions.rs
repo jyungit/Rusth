@@ -116,6 +116,29 @@ impl Rusth {
                 .login(id, c, secret, approved, self.tx.clone(), cancel),
         );
     }
+    pub(super) fn saved_login(&self) -> Option<&ConnectionInfo> {
+        let Some(Modal::Form(Some(id))) = &self.modal else {
+            return None;
+        };
+        self.connections
+            .iter()
+            .find(|h| h.id == *id && h.has_saved_secret)
+    }
+
+    pub(super) fn matching_login(&self) -> Option<&ConnectionInfo> {
+        self.saved_login()
+            .filter(|h| (h.auth_method == AuthMethod::PrivateKey) == self.key)
+    }
+
+    pub(super) fn update_secret_hint(&self, cx: &mut Context<Self>) {
+        let hint = if self.save && self.matching_login().is_some() {
+            "留空保留已保存的凭据"
+        } else {
+            "输入凭据"
+        };
+        self.fields[4].update(cx, |f, c| f.set_placeholder(hint, c));
+    }
+
     pub(super) fn show(&mut self, m: Modal, w: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
         self.form_no += 1;
@@ -135,16 +158,7 @@ impl Rusth {
                     Self::field(cx, c.map_or("", |c| &c.host), "主机名或 IP 地址", false),
                     Self::field(cx, &c.map_or(22, |c| c.port).to_string(), "22", false),
                     Self::field(cx, c.map_or("", |c| &c.username), "用户名", false),
-                    Self::field(
-                        cx,
-                        "",
-                        if self.save {
-                            "留空保留已保存的凭据"
-                        } else {
-                            "输入凭据"
-                        },
-                        true,
-                    ),
+                    Self::field(cx, "", "输入凭据", true),
                     Self::field(
                         cx,
                         c.and_then(|c| c.key_path.as_deref()).unwrap_or(""),
@@ -184,6 +198,9 @@ impl Rusth {
             self.fields[0].update(cx, |f, c| f.select_filename(c));
         }
         self.modal = Some(m);
+        if matches!(self.modal, Some(Modal::Form(_))) && self.save {
+            self.update_secret_hint(cx);
+        }
         let handle = self
             .fields
             .first()
@@ -226,27 +243,42 @@ impl Rusth {
         let st = self.state.clone();
         match m {
             Modal::Form(id) => {
-                if !self.save
-                    && !self.checked
-                    && self
-                        .connections
-                        .iter()
-                        .any(|c| Some(&c.id) == id.as_ref() && c.has_saved_secret)
-                {
-                    self.checked = true;
-                    self.error("保存将清除这条连接已保存的凭据。再次保存以确认。");
-                    return;
-                }
                 let host = self.text(1, cx).trim().to_string();
                 let name = if first.trim().is_empty() {
                     host.clone()
                 } else {
                     first
                 };
-                let Ok(port) = self.text(2, cx).parse::<u16>() else {
+                let Some(port) = self
+                    .text(2, cx)
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&port| port > 0)
+                else {
+                    w.focus(&self.fields[2].read(cx).focus_handle.clone(), cx);
                     self.error("请输入 1–65535 的端口");
                     return;
                 };
+                let username = self.text(3, cx);
+                if host.is_empty() || username.trim().is_empty() {
+                    let (index, message) = if host.is_empty() {
+                        (1, "请输入主机名或 IP 地址")
+                    } else {
+                        (3, "请输入用户名")
+                    };
+                    w.focus(&self.fields[index].read(cx).focus_handle.clone(), cx);
+                    self.error(message);
+                    return;
+                }
+                if !self.checked
+                    && self.saved_login().is_some()
+                    && (!self.save || self.matching_login().is_none())
+                {
+                    self.checked = true;
+                    self.error("保存后将移除原有凭据。再次保存以确认。");
+                    return;
+                }
                 let secret = Some(self.text(4, cx)).filter(|s| !s.is_empty());
                 let key = self.key;
                 let input = ConnectionInput {
@@ -254,7 +286,7 @@ impl Rusth {
                     name,
                     host,
                     port,
-                    username: self.text(3, cx),
+                    username,
                     auth_method: if key {
                         AuthMethod::PrivateKey
                     } else {
@@ -930,6 +962,9 @@ impl Rusth {
                         self.connections = list;
                         self.refresh_mcp_hosts();
                         self.dismiss(w, cx);
+                        if self.sync_host_icons() {
+                            self.store();
+                        }
                         if let Some((c, secret)) = c {
                             self.start(c, secret, None, None, w, cx)
                         } else {

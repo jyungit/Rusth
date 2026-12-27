@@ -702,7 +702,8 @@ impl Rusth {
         if let Some(host) = a.host() {
             target = target.child(details(host));
             if a.candidates.len() > 1 {
-                target = target.child(self.btn(cx, "重新选择", false, choose(None)));
+                target =
+                    target.child(self.btn(cx, "重新选择", ButtonKind::Secondary, choose(None)));
             }
             return target;
         }
@@ -710,9 +711,8 @@ impl Rusth {
             .id("access-targets")
             .max_h(px(172.))
             .overflow_y_scroll()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(rgb(p.line));
+            .rounded(px(8.))
+            .bg(rgb(p.field));
         for (i, host) in a.candidates.iter().enumerate() {
             choices = choices.child(
                 action(cx, ("access-target", i), choose(Some(i)))
@@ -768,10 +768,9 @@ impl Rusth {
             })
             .h(px(32.))
             .px(px(10.))
-            .rounded(px(6.))
-            .bg(rgb(p.raised))
-            .border_1()
-            .border_color(rgb(p.line))
+            .rounded(px(7.))
+            .bg(rgb(p.field))
+            .hover(move |s| s.bg(rgb(p.hover)))
             .justify_between()
             .child(label(DURATIONS[a.duration].0, 13., p.text))
             .child(ico("chevron-down", 14., p.dim)),

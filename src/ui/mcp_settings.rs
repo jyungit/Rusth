@@ -304,7 +304,7 @@ impl Rusth {
         let mut modes = row()
             .p(px(3.))
             .rounded(px(7.))
-            .bg(rgb(p.raised))
+            .bg(rgb(p.settings_switch.track))
             .gap(px(3.));
         for (mode, name) in [
             (McpMode::Strict, "严格"),
@@ -315,7 +315,7 @@ impl Rusth {
                 self.option(
                     cx,
                     name,
-                    (s.mode == mode).then_some(p.surface),
+                    (s.mode == mode).then_some(p.settings_switch.selected),
                     move |a, _, _| a.update_mcp_settings(|v| v.mode = mode),
                 )
                 .flex_1(),
@@ -338,14 +338,15 @@ impl Rusth {
             .child(heading("可信客户端"))
             .child(spacer());
         if s.client_key.is_some() {
-            client = client.child(self.btn(cx, "撤销信任", false, |a, _, _| {
-                a.update_mcp_settings(|v| {
-                    v.client_key = None;
-                    if v.mode == McpMode::Automation {
-                        v.mode = McpMode::Standard;
-                    }
-                })
-            }));
+            client =
+                client.child(self.btn(cx, "撤销信任", ButtonKind::Secondary, |a, _, _| {
+                    a.update_mcp_settings(|v| {
+                        v.client_key = None;
+                        if v.mode == McpMode::Automation {
+                            v.mode = McpMode::Standard;
+                        }
+                    })
+                }));
         }
         let (copy_label, help) = if generated {
             ("已复制新配置","配置已复制。保存后替换 Codex 的 rusth 配置并重新加载。请妥善保管其中的 RUSTH_MCP_KEY，不要发给 Agent。")
@@ -361,16 +362,20 @@ impl Rusth {
             )
         };
         body = body
-            .child(client.child(self.btn(cx, copy_label, false, Self::copy_trusted_config)))
+            .child(client.child(self.btn(
+                cx,
+                copy_label,
+                ButtonKind::Secondary,
+                Self::copy_trusted_config,
+            )))
             .child(label(help, 12., if generated { p.accent } else { p.dim }));
         body = body.child(heading("可用主机"));
         let mut hosts = col()
             .id("mcp-hosts")
             .max_h(px(148.))
             .overflow_y_scroll()
-            .border_1()
-            .border_color(rgb(p.line))
-            .rounded(px(6.));
+            .bg(rgb(p.field))
+            .rounded(px(8.));
         for (i, c) in self.connections.iter().enumerate() {
             let host = TrustedHost::from(c);
             let enabled = s.hosts.contains(&host);

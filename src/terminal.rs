@@ -1,7 +1,7 @@
 use crate::{prefs::Prefs, service::Input, ui::Palette};
 use alacritty_terminal::{
     event::{Event, EventListener},
-    grid::{Dimensions, Scroll},
+    grid::{Dimensions, GridCell, Scroll},
     index::{Column, Line, Point as CellPos, Side},
     selection::{Selection, SelectionRange, SelectionType},
     term::{cell::Flags, Config, TermMode},
@@ -188,6 +188,46 @@ impl Terminal {
     pub fn alt(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
+    /// The connection badge is an overlay, never a reason to reflow the PTY.
+    /// Inspect just the few cells it could cover, including a partially visible row.
+    pub fn has_badge_space(&self) -> bool {
+        if self.alt() || self.scrolled() || self.rect.size.width < px(120.) {
+            return false;
+        }
+        let content = self.term.renderable_content();
+        let grid = self.term.grid();
+        let columns = grid.columns();
+        let start = columns.saturating_sub((94. / self.cw).ceil() as usize + 1);
+        for row in self.layout.first.max(grid.topmost_line().0)..=grid.bottommost_line().0 {
+            let y = self.layout.row_y(row);
+            if y >= 38. {
+                break;
+            }
+            if self.layout.dividers.binary_search(&row).is_ok() {
+                return false;
+            }
+            if y >= 24. {
+                break;
+            }
+            if y + self.lh <= 0. {
+                continue;
+            }
+            let line = Line(row);
+            if content.cursor.point.line == line
+                && (content.cursor.point.column.0 >= start || !self.composition.is_empty())
+            {
+                return false;
+            }
+            if (start..columns).any(|col| {
+                let point = CellPos::new(line, Column(col));
+                !grid[point].is_empty() || content.selection.is_some_and(|s| s.contains(point))
+            }) {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn set_integration(&mut self, mode: rusth_core::ShellIntegration) {
         self.shell.ignore_markers = mode == rusth_core::ShellIntegration::Off;
     }
@@ -679,6 +719,15 @@ impl Terminal {
             if bg != colors.term {
                 w.paint_quad(fill(cell_bounds, rgb(bg)))
             }
+            let hidden = flags.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER);
+            let block = if !hidden && c.zerowidth().is_none() {
+                block_bounds(c.c, cell_bounds)
+            } else {
+                None
+            };
+            if let Some(bounds) = block {
+                w.paint_quad(fill(bounds, Hsla::from(rgb(fg)).opacity(opacity)));
+            }
             if selected {
                 w.paint_quad(fill(
                     cell_bounds,
@@ -694,7 +743,11 @@ impl Terminal {
                         cell_bounds
                     }
                 };
-                w.paint_quad(fill(b, rgb(colors.accent)))
+                w.paint_quad(fill(b, rgb(colors.accent)));
+                // Keep the cursor visible even over a solid full block.
+                if let Some(bounds) = block.filter(|b| p.cursor == 0 && *b != cell_bounds) {
+                    w.paint_quad(fill(bounds, rgb(fg)));
+                }
             }
             if flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT) {
                 let dy = if flags.contains(Flags::STRIKEOUT) {
@@ -707,7 +760,7 @@ impl Terminal {
                     rgb(fg),
                 ))
             }
-            if flags.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER) || c.c == ' ' {
+            if hidden || block.is_some() || c.c == ' ' {
                 continue;
             }
             let color = Hsla::from(rgb(fg)).opacity(opacity);
@@ -760,6 +813,29 @@ impl Terminal {
         }
     }
 }
+// A font's block glyphs match its em square, not the terminal line height.
+// Paint rectangular Unicode blocks on the same boundaries as ANSI backgrounds.
+// GPUI snaps the edges to device pixels, even for fractional column advances.
+fn block_bounds(ch: char, mut cell: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    match ch {
+        '▀' => cell.size.height *= 0.5,
+        '▁'..='█' => {
+            let height = cell.size.height * ((ch as u32 - '▀' as u32) as f32 / 8.);
+            cell.origin.y += cell.size.height - height;
+            cell.size.height = height;
+        }
+        '▉'..='▏' => cell.size.width *= ('▐' as u32 - ch as u32) as f32 / 8.,
+        '▐' | '▕' => {
+            let width = cell.size.width * if ch == '▐' { 0.5 } else { 0.125 };
+            cell.origin.x += cell.size.width - width;
+            cell.size.width = width;
+        }
+        '▔' => cell.size.height *= 0.125,
+        _ => return None,
+    }
+    Some(cell)
+}
+
 fn cell_span(
     point: CellPos,
     flags: Flags,
@@ -904,6 +980,48 @@ mod tests {
         t.write(s.as_bytes(), &Prefs::default(), DARK)
     }
     const PROMPT: &str = "\x1b]133;A\x07host\r\nλ \x1b]133;B\x07";
+
+    #[test]
+    fn rectangular_blocks_fill_the_grid_without_changing_selection_text() {
+        use gpui::{point, px, size, Bounds};
+        let cell = Bounds::new(point(px(20.25), px(3.)), size(px(8.75), px(23.)));
+        let rect = |ch| super::block_bounds(ch, cell).unwrap();
+        assert_eq!(rect('█'), cell);
+        assert_eq!(rect('▀').bottom(), rect('▄').top());
+        assert_eq!(rect('▌').right(), rect('▐').left());
+        assert_eq!(rect('▉').right(), rect('▕').left());
+        assert_eq!(rect('▔').bottom(), rect('▇').top());
+        assert_eq!(rect('▁').bottom(), cell.bottom());
+        assert_eq!(rect('▏').size.width * 8., cell.size.width);
+        assert!(super::block_bounds('░', cell).is_none());
+        let mut t = session();
+        feed(&mut t, "▀▌██▐▄");
+        t.select_all();
+        assert_eq!(t.selection().unwrap().trim(), "▀▌██▐▄");
+    }
+
+    #[test]
+    fn badge_avoids_text_selection_cursor_and_alternate_screen() {
+        let mut t = session();
+        t.rect.size = gpui::size(gpui::px(700.), gpui::px(540.));
+        feed(&mut t, "short line");
+        assert!(t.has_badge_space());
+        feed(&mut t, "\x1b[1;96H");
+        assert!(!t.has_badge_space(), "cursor");
+        feed(&mut t, "中\x1b[H");
+        assert!(!t.has_badge_space(), "wide text");
+        feed(&mut t, "\x1b[2J\x1b[2;94H\x1b[44m    \x1b[0m\x1b[H");
+        assert!(!t.has_badge_space(), "painted background on row two");
+        feed(&mut t, "\x1b[2J\x1b[3;95Htext\x1b[H");
+        assert!(t.has_badge_space());
+        t.select_all();
+        assert!(!t.has_badge_space(), "selection");
+        t.term.selection = None;
+        feed(&mut t, "\x1b[?1049h");
+        assert!(t.alt() && !t.has_badge_space());
+        feed(&mut t, "\x1b[?1049l");
+        assert!(t.has_badge_space());
+    }
 
     #[test]
     fn empty_enter_keeps_the_divider_below_output() {
@@ -1292,8 +1410,8 @@ mod tests {
     #[test]
     fn midnight_terminal_colors() {
         let p = MIDNIGHT;
-        assert_eq!(palette(NamedColor::Background as usize, p), 0x151517);
-        assert_eq!(palette(NamedColor::Cursor as usize, p), 0x7fa7e8);
+        assert_eq!(palette(NamedColor::Background as usize, p), 0x15181f);
+        assert_eq!(palette(NamedColor::Cursor as usize, p), 0xa3c3f6);
         assert_eq!(palette(4, p), 0x61afef);
         assert_eq!(palette(12, p), 0x7fbdf5);
         let dim = |color| foreground(color, Flags::DIM, p);

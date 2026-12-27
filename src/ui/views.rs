@@ -1,20 +1,19 @@
 use super::controls::*;
 use super::*;
 
-// 42 px of title bar content plus the bottom border.
-pub(super) const TITLE_BAR_HEIGHT: f32 = 43.;
+pub(super) const TITLE_BAR_HEIGHT: f32 = 46.;
 
 fn latency_label(ms: Option<u64>, p: Palette) -> (String, u32) {
     match ms {
         None => ("-- ms".into(), p.dim),
-        Some(0) => ("<1 ms".into(), p.ansi[2]),
-        Some(ms @ 1..=99) => (format!("{ms} ms"), p.ansi[2]),
+        Some(0) => ("<1 ms".into(), p.online),
+        Some(ms @ 1..=99) => (format!("{ms} ms"), p.online),
         Some(ms @ 100..=200) => (format!("{ms} ms"), p.warn),
         Some(ms) => (format!("{ms} ms"), p.bad),
     }
 }
 
-fn wordmark(p: Palette) -> impl IntoElement {
+fn wordmark(p: Palette) -> Stateful<Div> {
     // The two strokes from assets/rusth.svg share a tight viewBox. GPUI tints each SVG separately.
     const R: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="90 94 324 324">
         <path d="M121 132H295A66 66 0 0 1 295 264H266L382 380" fill="none" stroke="black" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
@@ -36,7 +35,7 @@ fn wordmark(p: Palette) -> impl IntoElement {
                 .child(stroke(R, p.text))
                 .child(stroke(PROMPT, p.logo_prompt).absolute().inset_0()),
         )
-        .child(label("usth", 18., p.text).font_weight(FontWeight::BOLD))
+        .child(label("usth", 19., p.text).font_weight(FontWeight::BOLD))
 }
 
 impl Rusth {
@@ -101,14 +100,24 @@ impl Rusth {
             w.focus(&self.focus, cx)
         }
     }
-    fn title(&self, w: &Window, cx: &Context<Self>) -> Div {
+    fn title(&self, badge_in_bar: bool, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         // Snap both insets alike, even when a control spans an odd number of device pixels.
-        let content_height = w.pixel_snap(px(TITLE_BAR_HEIGHT)) - w.pixel_snap(px(1.));
+        let content_height = w.pixel_snap(px(TITLE_BAR_HEIGHT));
+        let task = self
+            .current()
+            .filter(|_| !self.prefs.sidebar)
+            .and_then(|t| {
+                if t.pending.is_some() {
+                    Some(("等待删除 · 展开可撤销".to_owned(), p.warn))
+                } else {
+                    t.job.as_ref().map(|job| (job.status.clone(), p.accent))
+                }
+            });
         let item_height = |inset| content_height - w.pixel_snap(px(inset)) * 2.;
         let button_height = item_height(7.);
-        let tab_inset = w.pixel_snap(px(6.));
-        let half_gap = w.pixel_snap(px(1.5));
+        let tab_inset = w.pixel_snap(px(8.));
+        let half_gap = w.pixel_snap(px(2.));
         let tab = |key: ElementId, id: Id| {
             let active = self.active == id;
             // Keep the whole tab clickable, including the space around the rounded background.
@@ -118,20 +127,9 @@ impl Rusth {
                 .bottom(tab_inset)
                 .left(half_gap)
                 .right(half_gap)
-                .rounded(px(6.));
+                .rounded(px(9.));
             let surface = if active {
-                surface
-                    .bg(rgb(p.tab_bg))
-                    .flex()
-                    .justify_center()
-                    .items_end()
-                    .child(
-                        div()
-                            .w(px(24.))
-                            .h(w.pixel_snap(px(2.)))
-                            .rounded_full()
-                            .bg(rgb(p.tab_accent)),
-                    )
+                surface.bg(rgb(p.tab_bg))
             } else {
                 surface.group_hover("title-tab", move |s| s.bg(rgb(p.tab_hover)))
             };
@@ -139,11 +137,11 @@ impl Rusth {
                 .group("title-tab")
                 .relative()
                 .h(content_height)
-                .px(px(9.) + half_gap)
-                .gap(px(7.))
+                .px(px(12.) + half_gap)
+                .gap(px(8.))
                 .flex_shrink_0()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(13.))
+                .when(active, |v| v.font_weight(FontWeight::SEMIBOLD))
                 .text_color(rgb(if active { p.text } else { p.dim }))
                 .hover(move |s| s.text_color(rgb(p.text)))
                 .child(surface)
@@ -152,7 +150,13 @@ impl Rusth {
             .id("tabs")
             .track_scroll(&self.tab_scroll)
             .min_w_0()
-            .max_w((w.viewport_size().width - px(435.)).max(px(120.)))
+            .max_w(
+                (w.viewport_size().width
+                    - px(486.)
+                    - px(if badge_in_bar { 104. } else { 0. })
+                    - px(if task.is_some() { 174. } else { 0. }))
+                .max(px(120.)),
+            )
             .overflow_x_scroll();
         for (index, s) in self.sessions.iter().enumerate() {
             let id = s.id;
@@ -201,13 +205,20 @@ impl Rusth {
                         MouseButton::Middle,
                         cx.listener(move |a, _, w, c| a.request_close(id, w, c)),
                     )
-                    .child(dot(status))
+                    .child(
+                        dot(status)
+                            .size(px(6.))
+                            .when(id != self.active && s.term.online, |d| d.opacity(0.62)),
+                    )
                     .child(div().max_w(px(180.)).truncate().child(name))
                     .child(
                         self.ib(cx, "关闭标签页", "x", false, move |a, w, c| {
                             a.request_close(id, w, c)
                         })
-                        .size(px(18.)),
+                        .size(px(18.))
+                        .when(id != self.active, |b| {
+                            b.opacity(0.).group_hover("title-tab", |s| s.opacity(1.))
+                        }),
                     ),
             )
         }
@@ -221,22 +232,11 @@ impl Rusth {
         row()
             .h(px(TITLE_BAR_HEIGHT))
             .flex_shrink_0()
-            .pl(px(12.))
-            .pr(px(6.))
-            .gap(w.pixel_snap(px(5.)))
-            .border_b_1()
-            .border_color(rgb(p.line))
+            .pl(px(15.))
+            .pr(px(3.))
+            .gap(w.pixel_snap(px(4.)))
             .bg(rgb(p.bar))
-            .child(wordmark(p))
-            .child(
-                div()
-                    .h(item_height(12.))
-                    .w(w.pixel_snap(px(1.)))
-                    .bg(rgb(p.line))
-                    .ml(px(5.))
-                    .mr(px(5.) - half_gap)
-                    .flex_shrink_0(),
-            )
+            .child(wordmark(p).mr(px(12.)))
             .child(
                 row()
                     .min_w_0()
@@ -252,6 +252,20 @@ impl Rusth {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
+            .when_some(task, |bar, (text, color)| {
+                bar.child(
+                    action(cx, "展开侧栏查看任务", Self::toggle_side)
+                        .px(px(8.))
+                        .h(px(28.))
+                        .max_w(px(170.))
+                        .rounded(px(7.))
+                        .hover(move |v| v.bg(rgb(p.hover)))
+                        .child(label(text, 12., color).truncate()),
+                )
+            })
+            .when_some(self.current().filter(|_| badge_in_bar), |bar, t| {
+                bar.child(self.connection_badge(t, cx).mr(px(6.)))
+            })
             .when_some(self.current().filter(|t| t.agent.is_none()), |bar, t| {
                 let (hint, icon) = match (self.prefs.sidebar, t.term.alt()) {
                     (true, false) => ("收起侧栏 · Ctrl+B", "panel-right"),
@@ -267,12 +281,13 @@ impl Rusth {
             .child(
                 self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings)
                     .h(button_height)
-                    .mr(px(16.)),
+                    .mr(px(20.)),
             )
             .child(
                 self.ib(cx, "最小化", "minus", false, |_, w, _| {
                     w.minimize_window()
                 })
+                .w(px(46.))
                 .h(button_height),
             )
             .child(
@@ -283,6 +298,7 @@ impl Rusth {
                     false,
                     |_, w, _| w.zoom_window(),
                 )
+                .w(px(46.))
                 .h(button_height)
                 .window_control_area(WindowControlArea::Max),
             )
@@ -294,390 +310,52 @@ impl Rusth {
                         a.show(Modal::Quit, w, c)
                     }
                 })
+                .w(px(46.))
                 .h(button_height),
             )
     }
-    fn vault(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn connection_state(&self, t: &Session) -> (&'static str, u32, Option<String>) {
         let p = self.p;
-        let filter = self.query.read(cx).content.to_lowercase();
-        let hosts = self
-            .connections
-            .iter()
-            .filter(|s| {
-                format!("{} {} {}", s.name, s.host, s.username)
-                    .to_lowercase()
-                    .contains(filter.trim())
-            })
-            .collect::<Vec<_>>();
-        let width = (f32::from(w.viewport_size().width) - 60.).min(1180.);
-        let n = ((width + 12.) / 280.).floor().max(1.);
-        let cw = ((width + 12.) / n - 12.).floor();
-        let mut grid = row().flex_wrap().gap(px(12.)).w_full();
-        for s in &hosts {
-            let h = (*s).clone();
-            let host = h.clone();
-            let conn = h.clone();
-            let id = h.id.clone();
-            let cmd = ssh_command(s);
-            let item = h.clone();
-            let auth = if h.auth_method == AuthMethod::PrivateKey {
-                "OpenSSH 私钥"
-            } else {
-                "密码"
-            };
-            let copy = h.clone();
-            grid = grid.child(
-                col()
-                    .id(format!("host-{}", h.id))
-                    .cursor_pointer()
-                    .w(px(cw))
-                    .min_h(px(140.))
-                    .rounded(px(10.))
-                    .bg(rgb(p.surface))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .hover(move |s| s.border_color(rgb(p.edge)).shadow_md())
-                    .px(px(14.))
-                    .py(px(12.))
-                    .gap(px(12.))
-                    .on_click(cx.listener(move |a, e: &ClickEvent, w, c| {
-                        if e.click_count() == 2 {
-                            a.start(host.clone(), None, None, None, w, c)
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |a, e: &MouseDownEvent, _, c| {
-                            a.popup =
-                                Some((Popup::Card(copy.clone()), MenuAnchor::Pointer(e.position)));
-                            c.notify()
-                        }),
-                    )
-                    .child(
-                        row()
-                            .gap(px(8.))
-                            .child(
-                                row()
-                                    .size(px(32.))
-                                    .rounded(px(8.))
-                                    .justify_center()
-                                    .bg(rgb(p.soft))
-                                    .child(ico("server", 17., p.accent)),
-                            )
-                            .child(
-                                label(h.name.clone(), 14., p.text)
-                                    .flex_1()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(self.ib(cx, "编辑连接", "pencil", false, move |a, w, c| {
-                                a.show(Modal::Form(Some(id.clone())), w, c)
-                            }))
-                            .child(self.ib(
-                                cx,
-                                "复制 SSH 命令",
-                                "copy",
-                                false,
-                                move |a, _, c| a.copy(cmd.clone(), c),
-                            ))
-                            .child(self.ib(
-                                cx,
-                                "删除连接",
-                                "trash-2",
-                                false,
-                                move |a, w, c| a.show(Modal::Remove(item.clone()), w, c),
-                            )),
-                    )
-                    .child(
-                        label(format!("{}@{}:{}", h.username, h.host, h.port), 13., p.dim)
-                            .font_family("Consolas")
-                            .truncate(),
-                    )
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .border_t_1()
-                            .border_color(rgb(p.line))
-                            .pt(px(9.))
-                            .child(dot(if h.has_saved_secret { p.accent } else { p.warn }))
-                            .child(
-                                label(
-                                    format!(
-                                        "{} · {}",
-                                        auth,
-                                        if h.has_saved_secret {
-                                            "凭据已保存"
-                                        } else {
-                                            "未保存凭据"
-                                        }
-                                    ),
-                                    11.,
-                                    p.quiet,
-                                )
-                                .truncate(),
-                            )
-                            .child(spacer())
-                            .child(
-                                self.btn(cx, "连接", false, move |a, w, c| {
-                                    a.start(conn.clone(), None, None, None, w, c)
-                                })
-                                .h(px(26.))
-                                .text_color(rgb(p.accent)),
-                            ),
-                    ),
-            )
-        }
-        if self.connections.is_empty() {
-            grid = grid.child(
-                col()
-                    .items_center()
-                    .w_full()
-                    .py(px(42.))
-                    .gap(px(9.))
-                    .child(
-                        row()
-                            .size(px(46.))
-                            .justify_center()
-                            .rounded(px(12.))
-                            .bg(rgb(p.raised))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .child(ico("server", 22., p.dim)),
-                    )
-                    .child(label("还没有保存的主机", 14., p.text).font_weight(FontWeight::SEMIBOLD))
-                    .child(label(
-                        "添加一台主机之后，就能通过 SSH 终端和 SFTP 文件面板同时进去。",
-                        13.,
-                        p.dim,
-                    ))
-                    .child(
-                        self.btn(cx, "＋ 添加第一台主机", true, |a, w, c| {
-                            a.show(Modal::Form(None), w, c)
-                        })
-                        .mt(px(5.)),
-                    ),
-            )
-        } else if hosts.is_empty() {
-            grid = grid.child(
-                row()
-                    .justify_center()
-                    .h(px(160.))
-                    .w_full()
-                    .gap(px(12.))
-                    .child("没有匹配的连接")
-                    .child(self.btn(cx, "清空搜索", false, |a, _, c| {
-                        a.query.update(c, |f, c| f.set("", c))
-                    })),
-            )
+        if t.agent
+            .as_ref()
+            .is_some_and(|a| a.control == crate::agent::Control::Stopped)
+        {
+            ("已停止", p.dim, None)
+        } else if t.term.online {
+            let ms = self.get(t.ssh_id()).and_then(|s| s.latency_ms);
+            let (text, color) = latency_label(ms, p);
+            ("已连接", color, Some(text))
+        } else if t.failed.is_some() {
+            ("已断开", p.bad, None)
+        } else if t.reconnecting {
+            ("正在重连", p.warn, None)
         } else {
-            grid = grid.child(
-                action(cx, "add-card", |a, w, c| a.show(Modal::Form(None), w, c))
-                    .w(px(cw))
-                    .min_h(px(140.))
-                    .flex_col()
-                    .justify_center()
-                    .gap(px(7.))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(rgb(p.edge))
-                    .rounded(px(10.))
-                    .hover(move |s| s.bg(rgb(p.raised)))
-                    .child(ico("plus", 20., p.dim))
-                    .child(label("新建连接", 13., p.dim)),
-            )
+            ("连接中", p.info, None)
         }
-        let focused = self.query.read(cx).focus_handle.is_focused(w);
-        let summary = if filter.trim().is_empty() {
-            format!("共 {} 台主机 · 双击卡片即可连接", self.connections.len())
-        } else {
-            format!(
-                "匹配 {} 台主机，共 {} 台",
-                hosts.len(),
-                self.connections.len()
-            )
-        };
-        let search = row()
-            .id("vault-search")
-            .aria_label("搜索连接")
-            .w(px(320.))
-            .h(px(36.))
-            .pl(px(10.))
-            .pr(px(5.))
-            .gap(px(4.))
-            .rounded(px(7.))
-            .bg(rgb(p.surface))
-            .border_1()
-            .border_color(rgb(if focused { p.accent } else { p.line }))
-            .when(!focused, |v| v.hover(move |s| s.border_color(rgb(p.edge))))
-            .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|a, _, w, c| {
-                    w.focus(&a.query.read(c).focus_handle.clone(), c);
-                    c.notify();
-                }),
-            )
-            .child(ico("search", 16., if focused { p.accent } else { p.dim }))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(self.query.clone()),
-            )
-            .when(!filter.is_empty(), |v| {
-                v.child(
-                    self.ib(cx, "清空搜索内容", "x", false, |a, w, c| {
-                        a.query.update(c, |f, c| f.set("", c));
-                        w.focus(&a.query.read(c).focus_handle.clone(), c);
-                    })
-                    .size(px(25.)),
-                )
-            })
-            .when(filter.is_empty() && !focused, |v| {
-                v.child(
-                    label("Ctrl+F", 11., p.dim)
-                        .flex_shrink_0()
-                        .px(px(5.))
-                        .mr(px(3.))
-                        .rounded(px(4.))
-                        .bg(rgb(p.raised)),
-                )
-            });
-        let heading = col()
-            .gap(px(3.))
-            .child(label("已保存的连接", 15., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(label(summary, 12., p.dim));
-        let footer = row()
-            .gap(px(7.))
-            .mt(px(8.))
-            .pt(px(14.))
-            .border_t_1()
-            .border_color(rgb(p.line))
-            .child(ico("shield-check", 14., p.quiet))
-            .child(label(
-                "凭据使用当前 Windows 用户加密（DPAPI）；主机密钥会在身份验证前核对，并保存在本机。",
-                12., p.quiet,
-            ))
-            .child(spacer())
-            .child(action(cx, "location", |a, _, c| c.reveal_path(&a.state.dir.join("connections.json")))
-                .child(label("存储位置 ↗", 12., p.info)));
-        col()
-            .id("vault-scroll")
-            .track_scroll(&self.vault_scroll)
-            .size_full()
-            .items_center()
-            .overflow_y_scroll()
-            .pt(px(26.))
-            .child(
-                col()
-                    .w(px(width))
-                    .gap(px(18.))
-                    .pb(px(40.))
-                    .child(
-                        row().justify_between().child(heading).child(
-                            row()
-                                .gap(px(10.))
-                                .child(self.menu_button(cx, "MCP 服务器", "mcp", Popup::Mcp))
-                                .child(search),
-                        ),
-                    )
-                    .child(grid)
-                    .child(footer),
-            )
     }
-    fn status(&self, w: &Window) -> Div {
+    pub(super) fn connection_badge(&self, t: &Session, cx: &Context<Self>) -> Div {
         let p = self.p;
-        let separator = || {
-            div()
-                .w(px(1. / w.scale_factor()))
-                .h(w.pixel_snap(px(12.)))
-                .flex_shrink_0()
-                .bg(Hsla::from(rgb(p.edge)).opacity(0.7))
-        };
-        let mut bar = row()
-            .h(px(26.))
-            .flex_shrink_0()
-            .px(w.pixel_snap(px(12.)))
-            .gap(w.pixel_snap(px(10.)))
-            .bg(rgb(p.bar))
-            .border_t_1()
-            .border_color(rgb(p.line))
-            .text_color(rgb(p.bar_text))
-            .text_size(px(11.));
-        if let Some(t) = self.current() {
-            let (state, color, latency) = if t
-                .agent
-                .as_ref()
-                .is_some_and(|a| a.control == crate::agent::Control::Stopped)
-            {
-                ("已停止", p.dim, None)
-            } else if t.term.online {
-                let ms = self.get(t.ssh_id()).and_then(|s| s.latency_ms);
-                let (text, dot_color) = latency_label(ms, p);
-                ("已连接", dot_color, Some(text))
-            } else if t.failed.is_some() {
-                ("已断开", p.bad, None)
-            } else if t.reconnecting {
-                ("正在重连", p.warn, None)
-            } else {
-                ("连接中", p.info, None)
-            };
-            bar = bar
-                .child(dot(color))
-                .child(state)
-                .when_some(latency, |bar, text| {
-                    bar.child(
-                        div()
-                            .id("ssh-latency")
-                            .font_family("Consolas")
-                            .flex_shrink_0()
-                            .child(text)
-                            .tooltip(move |_, c| {
-                                c.new(|_| Hint("SSH 往返延迟，每 5 秒测量一次".into(), p))
-                                    .into()
-                            }),
-                    )
-                })
-                .child(separator())
-                .child(if t.agent.is_some() {
-                    "SSH / PTY"
-                } else {
-                    "SSH / PTY + SFTP"
-                })
-                .child(separator())
+        let (state, color, latency) = self.connection_state(t);
+        let value = latency.as_deref().unwrap_or(state);
+        self.popup_button(cx, "ssh-latency", Popup::Connection, |button| {
+            button
+                .aria_label(format!("连接详情 · {value}"))
+                .h(px(22.))
+                .min_w(px(61.))
+                .max_w(px(94.))
+                .justify_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .bg(rgb(p.latency))
+                .hover(move |s| s.bg(rgb(p.hover)))
+                .child(dot(color).size(px(5.)))
                 .child(
-                    label(t.host(), 11., p.dim)
-                        .font_family("Consolas")
-                        .min_w_0()
-                        .max_w(px(300.))
-                        .truncate(),
+                    label(value.to_owned(), 12., p.quiet)
+                        .truncate()
+                        .when(latency.is_some(), |v| v.font_family("Consolas")),
                 )
-                .when(!t.cwd.is_empty(), |bar| {
-                    bar.child(label(t.cwd.clone(), 11., p.dim).min_w_0().truncate())
-                });
-            if !self.prefs.sidebar {
-                if let Some(job) = &t.job {
-                    bar = bar.child(
-                        label(job.status.clone(), 11., p.accent)
-                            .max_w(px(200.))
-                            .truncate(),
-                    );
-                } else if t.pending.is_some() {
-                    bar = bar.child(label("等待删除 · 打开侧栏可撤销", 11., p.warn));
-                }
-            }
-        } else {
-            bar = bar
-                .child(dot(p.accent))
-                .child("连接库已就绪")
-                .child(separator())
-                .child("本地连接库")
-        }
-        bar.child(spacer())
-            .child("UTF-8")
-            .child(separator())
-            .child(concat!("Rusth v", env!("CARGO_PKG_VERSION")))
+        })
     }
     fn release(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.side_drag {
@@ -756,22 +434,21 @@ impl Rusth {
                     self.confirm(false, w, cx)
                 }
                 "tab" if !self.fields.is_empty() => {
-                    let i = self
-                        .fields
+                    // Private keys are stored last but appear above the username.
+                    let order: &[usize] = match self.modal {
+                        Some(Modal::Form(_)) if self.key => &[0, 1, 2, 5, 3, 4],
+                        Some(Modal::Form(_)) => &[0, 1, 2, 3, 4],
+                        _ => &[0],
+                    };
+                    let current = order
                         .iter()
-                        .position(|f| f.read(cx).focus_handle.is_focused(w))
-                        .unwrap_or(0);
-                    let n = if self.fields.len() == 6 && !self.key {
-                        5
+                        .position(|&i| self.fields[i].read(cx).focus_handle.is_focused(w));
+                    let next = if m.shift {
+                        (current.unwrap_or(0) + order.len() - 1) % order.len()
                     } else {
-                        self.fields.len()
+                        current.map_or(0, |i| (i + 1) % order.len())
                     };
-                    let j = if m.shift {
-                        (i + n - 1) % n
-                    } else {
-                        (i + 1) % n
-                    };
-                    w.focus(&self.fields[j].read(cx).focus_handle.clone(), cx)
+                    w.focus(&self.fields[order[next]].read(cx).focus_handle.clone(), cx)
                 }
                 _ => return,
             }
@@ -779,7 +456,7 @@ impl Rusth {
             cx.notify();
             return;
         }
-        if id == 0 && ctrl && key == "f" && !m.alt && !m.shift {
+        if id == 0 && !self.connections.is_empty() && ctrl && key == "f" && !m.alt && !m.shift {
             self.vault_scroll.set_offset(Point::default());
             w.focus(&self.query.read(cx).focus_handle.clone(), cx);
             cx.stop_propagation();
@@ -857,7 +534,7 @@ impl Rusth {
             }
             if ctrl && matches!(key, "-" | "=" | "+" | "0") {
                 self.prefs.font = match key {
-                    "0" => 12,
+                    "0" => prefs::DEFAULT_FONT,
                     "-" => (self.prefs.font - 1).max(9),
                     _ => (self.prefs.font + 1).min(26),
                 };
@@ -888,13 +565,16 @@ impl Rusth {
 }
 impl Render for Rusth {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "smoke")]
+        super::smoke::start_frame();
         self.p = theme::resolve(self.prefs.theme, w.appearance());
         let p = self.p;
         if cx.try_global() != Some(&p.input) {
             cx.set_global(p.input);
         }
+        let badge_in_bar = self.current().is_some_and(|t| !t.term.has_badge_space());
         let main = if let Some(t) = self.current() {
-            let workspace = self.workspace(t, w, cx);
+            let workspace = self.workspace(t, !badge_in_bar, w, cx);
             if let Some(agent) = &t.agent {
                 col()
                     .size_full()
@@ -921,7 +601,7 @@ impl Render for Rusth {
             .on_mouse_move(cx.listener(Self::moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
-            .child(self.title(w, cx))
+            .child(self.title(badge_in_bar, w, cx))
             .child(
                 div()
                     .relative()
@@ -929,8 +609,7 @@ impl Render for Rusth {
                     .min_h_0()
                     .overflow_hidden()
                     .child(main),
-            )
-            .child(self.status(w));
+            );
         let inline = matches!(&self.modal, Some(Modal::Name(tab, Some(path))) if self.prefs.sidebar && !self.prefs.commands && self.active == *tab && self.current().is_some_and(|t| t.files.iter().any(|e| &e.path == path)));
         let modal_open = self.modal.is_some() && !inline;
         let connection = self
@@ -950,42 +629,50 @@ impl Render for Rusth {
             if !*err && !reduced && (2.95..3.2).contains(&age) && w.is_visible() {
                 w.request_animation_frame();
             }
-            // Keep the connection actions accessible even with a multi-line error.
-            let max_text_height = if connection.is_some() {
-                px(112.)
+            // Cap by complete lines, leaving room for connection actions above.
+            let lines = if connection.is_some() {
+                5.
             } else {
-                w.viewport_size().height * 0.32
+                (f32::from(w.viewport_size().height) * 0.3 / 19.).floor()
             };
+            let max_text_height = px(19. * lines);
             let toast = row()
                 .occlude()
-                .px(px(13.))
-                .py(px(8.))
-                .gap(px(9.))
-                .max_w(px(560.).min(w.viewport_size().width - px(32.)))
-                .rounded(px(9.))
+                .items_start()
+                .pl(px(14.))
+                .pr(px(8.))
+                .py(px(9.))
+                .gap(px(10.))
+                .max_w(px(540.).min(w.viewport_size().width - px(32.)))
+                .rounded(px(11.))
                 .shadow_lg()
-                .border_1()
-                .border_color(rgb(p.line))
-                .bg(rgb(p.surface))
-                .child(ico(
-                    if *err { "circle-x" } else { "circle-check" },
-                    16.,
-                    if *err { p.bad } else { p.accent },
-                ))
+                .bg(rgb(p.popup))
                 .child(
-                    label(msg.clone(), 13., p.text)
+                    ico(
+                        if *err { "circle-x" } else { "circle-check" },
+                        17.,
+                        if *err { p.bad } else { p.online },
+                    )
+                    .mt(px(4.)),
+                )
+                .child(
+                    label(msg.trim().to_owned(), 13., p.text)
                         .id("toast-message")
+                        .mt(px(3.))
                         .min_w_0()
                         .max_h(max_text_height)
                         .overflow_y_scroll(),
                 )
-                .child(self.ib(cx, "关闭提示", "x", false, |a, _, _| a.toast = None));
-            root = root.child(window_row().bottom(px(40.)).child(toast).with_animation(
+                .child(
+                    self.ib(cx, "关闭提示", "x", false, |a, _, _| a.toast = None)
+                        .size(px(25.)),
+                );
+            root = root.child(window_row().bottom(px(24.)).child(toast).with_animation(
                 "toast-open",
                 Animation::new(Duration::from_millis(150)),
                 move |v, t| {
                     let ease = 1. - (1. - t).powi(3);
-                    v.opacity(ease * fade).bottom(px(34. + 6. * ease))
+                    v.opacity(ease * fade).bottom(px(18. + 6. * ease))
                 },
             ))
         }
@@ -1096,8 +783,8 @@ mod tests {
         let p = theme::DARK;
         for (ms, text, color) in [
             (None, "-- ms", p.dim),
-            (Some(0), "<1 ms", p.ansi[2]),
-            (Some(99), "99 ms", p.ansi[2]),
+            (Some(0), "<1 ms", p.online),
+            (Some(99), "99 ms", p.online),
             (Some(100), "100 ms", p.warn),
             (Some(200), "200 ms", p.warn),
             (Some(201), "201 ms", p.bad),

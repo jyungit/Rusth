@@ -138,6 +138,10 @@ impl Terminal {
                     width -= space;
                 }
             }
+            // Spacing keeps the block rhythm and exit status, without the rule.
+            if p.divider == 3 {
+                continue;
+            }
             let line = Bounds::new(pos, size(width, px(1.)));
             if p.divider == 1 {
                 w.paint_quad(fill(

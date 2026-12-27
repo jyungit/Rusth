@@ -52,6 +52,10 @@ pub struct Colors {
     pub(super) settings_switch: SwitchColors,
     pub(super) surface: u32,
     pub(super) raised: u32,
+    pub(super) popup: u32,
+    pub(super) field: u32,
+    pub(super) online: u32,
+    pub(super) latency: u32,
     pub(super) hover: u32,
     pub(super) selected: u32,
     pub(super) line: u32,
@@ -111,7 +115,7 @@ pub const DARK: Palette = &Colors {
     selection_opacity: 0x3d as f32 / 255.,
     accent_hover: 0xace3d2,
     bg: AYU_BACKGROUND,
-    bar: 0x282e2d,
+    bar: AYU_SIDEBAR,
     bar_text: 0xc9cec6,
     logo_prompt: 0x40e8b1,
     tab_bg: 0x3a4946,
@@ -121,14 +125,18 @@ pub const DARK: Palette = &Colors {
     sidebar_switch: AYU_SWITCH,
     settings_switch: AYU_SWITCH,
     surface: 0x202625,
-    raised: 0x282f2e,
-    hover: 0x343e3c,
-    selected: AYU_SWITCH.selected,
+    raised: 0x2a3431,
+    popup: 0x232c2a,
+    field: 0x171d1c,
+    online: 0x96caa4,
+    latency: 0x222a28,
+    hover: 0x303836,
+    selected: 0x334a43,
     line: 0x37403e,
     edge: 0x65756f,
     text: 0xd4dad4,
     dim: 0xa3b0ab,
-    quiet: 0x94a19c,
+    quiet: 0x99a6a1,
     bad: 0xe8877e,
     warn: 0xe5b774,
     info: 0x87b8cf,
@@ -169,17 +177,21 @@ pub const LIGHT: Palette = &Colors {
     selection_opacity: 0.20,
     accent_hover: 0x194e44,
     bg: 0xe0e2da,
-    bar: 0xc9d0c9,
+    bar: 0xd8ded8,
     bar_text: 0x364640,
     logo_prompt: 0x007254,
     tab_bg: 0xeff3ec,
-    tab_hover: 0xd8e0d8,
+    tab_hover: 0xc5d1c7,
     tab_accent: 0x194e44,
     sidebar_bg: 0xd8ded8,
     sidebar_switch: LIGHT_SWITCH,
     settings_switch: LIGHT_SWITCH,
     surface: 0xe9ebe3,
-    raised: 0xdfe4dc,
+    raised: 0xd5dcd3,
+    popup: 0xf2f4ec,
+    field: 0xe1e6df,
+    online: 0x37704e,
+    latency: 0xd9dad1,
     hover: 0xcfd9d1,
     selected: 0xc3d9ce,
     line: 0xb9c2b9,
@@ -227,7 +239,7 @@ pub const GRUVBOX_DARK: Palette = &Colors {
     selection_opacity: 0x3d as f32 / 255.,
     accent_hover: 0xaac5b2,
     bg: 0x282828,
-    bar: 0x4c4642,
+    bar: GRUVBOX_SURFACE,
     bar_text: 0xfbf1c7,
     logo_prompt: 0x40e8b1,
     tab_bg: 0x645c54,
@@ -237,18 +249,22 @@ pub const GRUVBOX_DARK: Palette = &Colors {
     sidebar_switch: GRUVBOX_SWITCH,
     settings_switch: GRUVBOX_SWITCH,
     surface: GRUVBOX_SURFACE,
-    raised: 0x494340,
-    hover: 0x5b524c,
-    selected: 0x282828,
+    raised: 0x504a45,
+    popup: 0x413c38,
+    field: 0x2c2a29,
+    online: 0xb2c88f,
+    latency: 0x333130,
+    hover: 0x49423d,
+    selected: 0x445652,
     line: 0x5b534d,
     edge: 0xa89984,
     text: 0xfbf1c7,
-    dim: 0xc5b597,
-    quiet: 0xa89984,
-    bad: 0xfb4a35,
+    dim: 0xd1c4ac,
+    quiet: 0xbfb095,
+    bad: 0xff9b85,
     warn: 0xf9bd2f,
     info: 0x83a598,
-    soft: 0x303a36,
+    soft: 0x2e3734,
     ink: 0x282828,
     danger_ink: 0x282828,
     folder: 0xc5b597,
@@ -258,22 +274,21 @@ pub const GRUVBOX_DARK: Palette = &Colors {
     input: InputColors {
         cursor: 0x83a598,
         selection: 0x83a5983d,
-        placeholder: 0x998b78,
+        placeholder: 0xafa08c,
     },
 };
 
-// Near-black neutral surfaces (#151517 / #1B1B1C) with a periwinkle accent;
-// the ANSI set follows the soft One Dark family.
-const MIDNIGHT_BACKGROUND: u32 = 0x151517;
-const MIDNIGHT_SURFACE: u32 = 0x1B1B1C;
-const MIDNIGHT_ACCENT: u32 = 0x7fa7e8;
+// Midnight uses a single graphite frame around a cooler terminal surface.
+const MIDNIGHT_BACKGROUND: u32 = 0x15181f;
+const MIDNIGHT_SURFACE: u32 = 0x21252e;
+const MIDNIGHT_ACCENT: u32 = 0xa3c3f6;
 const MIDNIGHT_SWITCH: SwitchColors = SwitchColors {
-    track: 0x101012,
-    selected: 0x2e2f33,
+    track: 0x181b22,
+    selected: 0x394151,
 };
 pub const MIDNIGHT: Palette = &Colors {
     term: MIDNIGHT_BACKGROUND,
-    fg: 0xc7c7cc,
+    fg: 0xd5d9e2,
     bright_fg: 0xe9e9ed,
     dim_fg: 0x6f6f77,
     ansi: [
@@ -297,49 +312,92 @@ pub const MIDNIGHT: Palette = &Colors {
     dim_ansi: Some([
         0x3a3a3e, 0xa85c62, 0x74935c, 0xa98f5b, 0x4e82a8, 0x95619f, 0x478c96, 0x6f6f77,
     ]),
-    divider: 0x242427,
+    divider: 0x2b2e35,
     accent: MIDNIGHT_ACCENT,
     selection_opacity: 0x3d as f32 / 255.,
-    accent_hover: 0xa6c3f2,
+    accent_hover: 0xbad3fb,
     bg: MIDNIGHT_BACKGROUND,
     bar: MIDNIGHT_SURFACE,
-    bar_text: 0xc7c7cc,
+    bar_text: 0xe0e5ef,
     logo_prompt: 0x40e8b1,
-    tab_bg: 0x2e4260,
-    tab_hover: 0x2a2e35,
-    tab_accent: 0xb4ccf5,
+    tab_bg: 0x3c475e,
+    tab_hover: 0x303641,
+    tab_accent: 0xc4d8fc,
     sidebar_bg: MIDNIGHT_SURFACE,
     sidebar_switch: MIDNIGHT_SWITCH,
     settings_switch: MIDNIGHT_SWITCH,
-    surface: MIDNIGHT_SURFACE,
-    raised: 0x222224,
-    hover: 0x2a2a2d,
-    selected: MIDNIGHT_SWITCH.selected,
-    line: 0x2e2e31,
-    edge: 0x5a5a60,
-    text: 0xd8d8dc,
-    dim: 0xa9a9b0,
-    quiet: 0x919198,
-    bad: 0xe06c75,
-    warn: 0xe5c07b,
-    info: 0x61afef,
-    soft: 0x223042,
-    ink: MIDNIGHT_BACKGROUND,
-    danger_ink: MIDNIGHT_BACKGROUND,
-    folder: 0x9fb8d9,
+    surface: 0x20242d,
+    raised: 0x363e4c,
+    popup: 0x282d37,
+    field: 0x191e27,
+    online: 0x81ae9e,
+    latency: 0x1d2027,
+    hover: 0x303642,
+    selected: 0x354763,
+    line: 0x323741,
+    edge: 0x596477,
+    text: 0xe0e5ef,
+    dim: 0xb7bfce,
+    quiet: 0x9ea9bb,
+    bad: 0xf08b96,
+    warn: 0xe3bd80,
+    info: 0x84b8f0,
+    soft: 0x303d52,
+    ink: 0x10233d,
+    danger_ink: 0x34131b,
+    folder: 0xaccaff,
     image: 0xc678dd,
-    filename: 0xb4b4ba,
-    overlay: 0x0e0e10b5,
+    filename: 0xd4d9e4,
+    overlay: 0x05080e8c,
     input: InputColors {
         cursor: MIDNIGHT_ACCENT,
         selection: (MIDNIGHT_ACCENT << 8) | 0x3d,
-        placeholder: 0x7a7a82,
+        placeholder: 0x97a2b5,
     },
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interface_text_stays_legible_across_themes() {
+        fn luminance(color: u32) -> f32 {
+            let channel = |shift: u32| {
+                let c = ((color >> shift) & 255) as f32 / 255.;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        for &(name, p) in THEMES {
+            for (text, bg) in [
+                (p.text, p.tab_bg),
+                (p.text, p.selected),
+                (p.dim, p.bar),
+                (p.dim, p.hover),
+                (p.quiet, p.surface),
+                (p.quiet, p.hover),
+                (p.quiet, p.sidebar_bg),
+                (p.quiet, p.latency),
+                (p.quiet, p.popup),
+                (p.input.placeholder, p.field),
+                (p.bad, p.popup),
+                (p.warn, p.surface),
+                (p.ink, p.accent),
+                (p.ink, p.accent_hover),
+                (p.danger_ink, p.bad),
+            ] {
+                let a = luminance(text) + 0.05;
+                let b = luminance(bg) + 0.05;
+                let ratio = a.max(b) / a.min(b);
+                assert!(ratio >= 4.5, "{name} #{text:06x} on #{bg:06x}: {ratio:.2}");
+            }
+        }
+    }
 
     #[test]
     fn saved_theme_indices_and_system_fallback() {

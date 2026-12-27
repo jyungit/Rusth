@@ -3,17 +3,17 @@ use std::{cell::Cell, rc::Rc};
 
 pub(super) struct Hint(pub(super) SharedString, pub(super) Palette);
 impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = self.1;
         label(self.0.clone(), 12., p.text)
             .max_w(px(440.))
-            .px(px(9.))
-            .py(px(4.))
-            .rounded(px(5.))
-            .bg(rgb(p.raised))
-            .border_1()
-            .border_color(rgb(p.line))
-            .shadow_md()
+            .max_h(w.viewport_size().height * 0.5)
+            .overflow_hidden()
+            .px(px(11.))
+            .py(px(6.))
+            .rounded(px(7.))
+            .bg(rgb(p.popup))
+            .shadow_lg()
     }
 }
 
@@ -26,6 +26,13 @@ pub(super) fn window_row() -> Div {
 }
 pub(super) fn col() -> Div {
     div().flex().flex_col()
+}
+pub(super) fn floating_panel(p: Palette) -> Div {
+    col()
+        .bg(rgb(p.popup))
+        .rounded(px(12.))
+        .shadow_lg()
+        .occlude()
 }
 pub(super) fn label(s: impl Into<SharedString>, sz: f32, c: u32) -> Div {
     div().text_size(px(sz)).text_color(rgb(c)).child(s.into())
@@ -48,8 +55,13 @@ pub(super) fn action(
     id: impl Into<ElementId>,
     f: impl Fn(&mut Rusth, &mut Window, &mut Context<Rusth>) + 'static,
 ) -> Stateful<Div> {
-    row()
+    let id = id.into();
+    let button = row();
+    #[cfg(feature = "smoke")]
+    let button = button.child(super::smoke::track_control(id.to_string()));
+    button
         .id(id)
+        .role(Role::Button)
         .cursor_pointer()
         .on_click(cx.listener(move |a, e: &ClickEvent, w, c| {
             c.stop_propagation();
@@ -59,37 +71,50 @@ pub(super) fn action(
             }
         }))
 }
+#[derive(Clone, Copy)]
+pub(super) enum ButtonKind {
+    Primary,
+    Secondary,
+    Quiet,
+    Danger,
+}
+
 impl Rusth {
     pub(super) fn btn(
         &self,
         cx: &Context<Self>,
         title: &'static str,
-        primary: bool,
+        kind: ButtonKind,
         f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let p = self.p;
+        let (background, text) = match kind {
+            ButtonKind::Primary => (rgb(p.accent).into(), p.ink),
+            ButtonKind::Secondary => (rgb(p.raised).into(), p.text),
+            ButtonKind::Quiet => (transparent_black(), p.dim),
+            ButtonKind::Danger => (rgb(p.bad).into(), p.danger_ink),
+        };
         action(cx, title, f)
             .aria_label(title)
-            .h(px(30.))
-            .px(px(12.))
+            .h(px(34.))
+            .px(px(14.))
             .gap(px(6.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(rgb(if primary { p.accent } else { p.line }))
-            .bg(rgb(if primary { p.accent } else { p.raised }))
-            .text_color(rgb(if primary { p.ink } else { p.text }))
-            .font_weight(FontWeight::SEMIBOLD)
+            .rounded(px(8.))
+            .flex_shrink_0()
+            .bg(background)
+            .text_color(rgb(text))
+            .when(
+                matches!(kind, ButtonKind::Primary | ButtonKind::Danger),
+                |b| b.font_weight(FontWeight::SEMIBOLD),
+            )
             .text_size(px(13.))
             .justify_center()
-            .hover(move |s| {
-                if matches!(
-                    title,
-                    "删除" | "确认删除" | "断开连接" | "退出" | "关闭会话"
-                ) {
-                    return s.opacity(0.9);
-                }
-                s.bg(rgb(if primary { p.accent_hover } else { p.hover }))
+            .hover(move |s| match kind {
+                ButtonKind::Primary => s.bg(rgb(p.accent_hover)),
+                ButtonKind::Danger => s.opacity(0.9),
+                ButtonKind::Quiet | ButtonKind::Secondary => s.bg(rgb(p.hover)),
             })
+            .active(|s| s.opacity(0.86))
             .child(title)
     }
     pub(super) fn ib(
@@ -103,18 +128,48 @@ impl Rusth {
         let p = self.p;
         action(cx, id, f)
             .aria_label(id)
-            .size(px(28.))
-            .rounded(px(6.))
+            .size(px(30.))
+            .rounded(px(7.))
             .justify_center()
             .flex_shrink_0()
             .when(active, |b| b.bg(rgb(p.soft)))
+            .when(id == "关闭窗口", |b| b.group("close-window"))
             .hover(move |s| match id {
                 "关闭窗口" => s.bg(rgb(p.bad)),
                 "关闭标签页" => s.bg(Hsla::from(rgb(p.bar_text)).opacity(0.13)),
                 _ => s.bg(rgb(p.hover)),
             })
-            .child(ico(svg, 15., if active { p.accent } else { p.dim }))
+            .child(
+                ico(
+                    svg,
+                    if id == "关闭标签页" { 13. } else { 16. },
+                    if active { p.accent } else { p.dim },
+                )
+                .when(id == "关闭窗口", |icon| {
+                    icon.group_hover("close-window", move |s| s.text_color(rgb(p.danger_ink)))
+                }),
+            )
             .tooltip(move |_, c| c.new(|_| Hint(id.into(), p)).into())
+    }
+    // Capture the painted button, so a menu follows the actual control size at any scale.
+    pub(super) fn popup_button(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        kind: Popup,
+        style: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+    ) -> Div {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let target = bounds.clone();
+        div()
+            .flex_shrink_0()
+            .on_children_prepainted(move |children, _, _| bounds.set(children[0]))
+            .child(style(
+                action(cx, id, move |a, _, _| {
+                    a.popup = Some((kind.clone(), MenuAnchor::Button(target.get())));
+                })
+                .aria_label(id),
+            ))
     }
     pub(super) fn menu_button(
         &self,
@@ -123,39 +178,39 @@ impl Rusth {
         icon: &'static str,
         kind: Popup,
     ) -> Div {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let target = bounds.clone();
+        let p = self.p;
         let mcp = matches!(kind, Popup::Mcp);
-        let active = match &self.popup {
-            _ if mcp => self.prefs.mcp_enabled,
-            Some((open, MenuAnchor::Button(_))) => match (open, &kind) {
-                (Popup::Command(a), Popup::Command(b)) => a == b,
-                _ => std::mem::discriminant(open) == std::mem::discriminant(&kind),
-            },
-            _ => false,
-        };
-        let side = if mcp {
-            36.
-        } else if matches!(kind, Popup::Command(_)) {
+        let active = (mcp && self.prefs.mcp_enabled)
+            || match &self.popup {
+                Some((open, MenuAnchor::Button(_))) => match (open, &kind) {
+                    (Popup::Command(a), Popup::Command(b)) => a == b,
+                    (Popup::Card(a), Popup::Card(b)) => a.id == b.id,
+                    _ => std::mem::discriminant(open) == std::mem::discriminant(&kind),
+                },
+                _ => false,
+            };
+        let side = if matches!(kind, Popup::Command(_)) {
             26.
         } else {
-            28.
+            30.
         };
-        div()
-            .size(px(side))
-            .flex_shrink_0()
-            .on_children_prepainted(move |children, _, _| bounds.set(children[0]))
-            .child(
-                self.ib(cx, id, icon, active, move |a, _, _| {
-                    a.popup = Some((kind.clone(), MenuAnchor::Button(target.get())));
-                })
-                .size_full()
+        self.popup_button(cx, id, kind, |b| {
+            b.size_full()
+                .justify_center()
+                .rounded(px(7.))
+                .when(active, |b| b.bg(rgb(p.soft)).text_color(rgb(p.accent)))
+                .hover(move |b| b.bg(rgb(p.hover)))
+                .child(ico(icon, 16., if active { p.accent } else { p.dim }))
                 .when(mcp, |b| {
-                    b.bg(rgb(self.p.surface))
-                        .border_1()
-                        .border_color(rgb(self.p.line))
-                }),
-            )
+                    b.gap(px(7.))
+                        .child("MCP")
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .tooltip(move |_, c| c.new(|_| Hint(id.into(), p)).into())
+        })
+        .size(px(side))
+        .when(mcp, |b| b.w(px(67.)).h(px(36.)).text_color(rgb(p.dim)))
     }
     pub(super) fn field_box(&self, f: &Field, w: &Window, cx: &App) -> Div {
         let p = self.p;
@@ -163,12 +218,18 @@ impl Rusth {
         row()
             .min_w_0()
             .flex_1()
-            .h(px(32.))
-            .rounded(px(6.))
-            .bg(rgb(p.raised))
+            .h(px(36.))
+            .rounded(px(7.))
+            .bg(rgb(p.field))
             .border_1()
-            .border_color(rgb(if focus { p.accent } else { p.line }))
-            .px(px(4.))
+            .border_color(if focus {
+                rgb(p.accent).into()
+            } else {
+                transparent_black()
+            })
+            .when(!focus, |v| v.hover(move |s| s.border_color(rgb(p.edge))))
+            .px(px(6.))
+            .text_color(rgb(p.text))
             .overflow_hidden()
             .child(f.clone())
     }
@@ -176,8 +237,12 @@ impl Rusth {
         col()
             .flex_1()
             .min_w_0()
-            .gap(px(4.))
-            .child(label(title, 12., self.p.dim))
+            .gap(px(if w.viewport_size().height < px(720.) {
+                4.
+            } else {
+                6.
+            }))
+            .child(label(title, 13., self.p.text))
             .child(row().child(self.field_box(&self.fields[i], w, cx)))
     }
     pub(super) fn option(
@@ -189,20 +254,18 @@ impl Rusth {
     ) -> Stateful<Div> {
         let p = self.p;
         action(cx, text, func)
-            .h(px(27.))
+            .h(px(29.))
             .justify_center()
             .px(px(10.))
-            .rounded(px(5.))
-            .text_size(px(12.))
-            .text_color(rgb(if selected_bg.is_some() {
-                p.accent
-            } else {
-                p.dim
-            }))
+            .rounded(px(6.))
+            .text_size(px(13.))
+            .text_color(rgb(if selected_bg.is_some() { p.text } else { p.dim }))
             .when_some(selected_bg, |v, bg| {
-                v.bg(rgb(bg)).shadow_sm().font_weight(FontWeight::SEMIBOLD)
+                v.bg(rgb(bg)).font_weight(FontWeight::SEMIBOLD)
             })
-            .hover(move |s| s.text_color(rgb(p.accent)))
+            .when(selected_bg.is_none(), |v| {
+                v.hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
+            })
             .child(text)
     }
     fn setting(
@@ -214,7 +277,7 @@ impl Rusth {
         set: fn(&mut Prefs, usize),
     ) -> Div {
         let colors = self.p.settings_switch;
-        let mut opts = row().bg(rgb(colors.track)).p(px(2.)).rounded(px(7.));
+        let mut opts = row().bg(rgb(colors.track)).p(px(3.)).rounded(px(8.));
         for (i, name) in options.into_iter().enumerate() {
             let selected_bg = (i == selected).then_some(colors.selected);
             opts = opts.child(self.option(cx, name, selected_bg, move |a, _, _| {
@@ -222,19 +285,54 @@ impl Rusth {
                 a.store()
             }));
         }
-        row().p(px(6.)).justify_between().child(title).child(opts)
+        row()
+            .p(px(6.))
+            .flex_shrink_0()
+            .justify_between()
+            .child(title)
+            .child(opts)
+    }
+    fn credential_visibility(&self, saved: Option<String>, cx: &Context<Self>) -> Stateful<Div> {
+        let icon = if self.fields[4].read(cx).masked {
+            "eye"
+        } else {
+            "eye-off"
+        };
+        self.ib(cx, "显示或隐藏凭据", icon, false, move |a, _, c| {
+            if let Some(id) = saved
+                .clone()
+                .filter(|_| !a.revealed && a.text(4, c).is_empty())
+            {
+                let form = a.form_no;
+                let key = a.key;
+                let st = a.state.clone();
+                let tx = a.tx.clone();
+                a.state.run(async move {
+                    let result = st.reveal(&id).await;
+                    let _ = tx.try_send(Msg::Reveal(id, form, key, result));
+                });
+                return;
+            }
+            a.fields[4].update(c, |f, c| {
+                f.masked = !f.masked;
+                c.notify()
+            })
+        })
     }
     pub(super) fn overlay(&self, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         let m = self.modal.as_ref().unwrap();
-        let mut body = col().gap(px(14.)).text_color(rgb(p.dim));
+        let compact = w.viewport_size().height < px(720.);
+        let mut body = col()
+            .gap(px(if compact { 9. } else { 14. }))
+            .text_color(rgb(p.dim));
         let mut ok = "确认";
         let mut danger = false;
         let mut awaiting_target = false;
-        let mut wide = false;
+        let mut form = false;
         let title = match m {
             Modal::Form(id) => {
-                wide = true;
+                form = true;
                 ok = "保存";
                 body = body.child(self.form_field(0, "名称", w, cx)).child(
                     row()
@@ -242,135 +340,129 @@ impl Rusth {
                         .child(self.form_field(1, "主机", w, cx))
                         .child(div().w(px(84.)).child(self.form_field(2, "端口", w, cx))),
                 );
-                let mut cards = row().gap(px(10.));
+                let mut auth = row()
+                    .p(px(3.))
+                    .rounded(px(8.))
+                    .bg(rgb(p.settings_switch.track));
                 for (key, title, hint, ic) in [
                     (false, "密码", "使用登录密码", "lock-keyhole"),
                     (true, "OpenSSH 私钥", "从本地读取私钥文件", "key-round"),
                 ] {
                     let active = self.key == key;
-                    cards = cards.child(
-                        action(cx, title, move |a, _, c| {
+                    auth = auth.child(
+                        action(cx, title, move |a, w, c| {
                             if a.key != key {
                                 a.key = key;
                                 a.revealed = false;
+                                a.checked = false;
+                                a.form_error.clear();
                                 a.fields[4].update(c, |f, c| {
                                     f.masked = true;
                                     f.set("", c)
-                                })
+                                });
+                                a.update_secret_hint(c);
+                                if !key && a.fields[5].read(c).focus_handle.is_focused(w) {
+                                    w.focus(&a.fields[3].read(c).focus_handle.clone(), c);
+                                }
                             }
                         })
                         .flex_1()
-                        .gap(px(10.))
-                        .px(px(12.))
-                        .h(px(62.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(rgb(if active { p.accent } else { p.line }))
-                        .bg(rgb(if active { p.soft } else { p.raised }))
-                        .child(ico(ic, 17., if active { p.accent } else { p.dim }))
-                        .child(
-                            col()
-                                .child(label(title, 13., p.text).font_weight(FontWeight::SEMIBOLD))
-                                .child(label(hint, 12., p.dim)),
-                        ),
+                        .gap(px(7.))
+                        .h(px(30.))
+                        .justify_center()
+                        .rounded(px(6.))
+                        .when(active, |v| v.bg(rgb(p.settings_switch.selected)))
+                        .when(!active, |v| v.hover(move |s| s.bg(rgb(p.hover))))
+                        .child(ico(ic, 15., if active { p.text } else { p.dim }))
+                        .child(label(title, 13., if active { p.text } else { p.dim }))
+                        .tooltip(move |_, c| c.new(|_| Hint(hint.into(), p)).into()),
                     )
                 }
-                body = body.child(cards);
+                body = body.child(
+                    col()
+                        .gap(px(if compact { 4. } else { 6. }))
+                        .child(label("认证方式", 13., p.text))
+                        .child(auth),
+                );
                 if self.key {
                     body = body.child(
                         row()
                             .items_end()
                             .gap(px(6.))
                             .child(self.form_field(5, "私钥文件", w, cx))
-                            .child(self.ib(cx, "选择私钥", "folder-open", false, |a, _, _| {
-                                let tx = a.tx.clone();
-                                let n = a.form_no;
-                                a.state.run(async move {
-                                    if let Some(h) = rfd::AsyncFileDialog::new().pick_file().await {
-                                        let _ = tx.try_send(Msg::PickKey(
-                                            n,
-                                            h.path().to_string_lossy().into_owned(),
-                                        ));
-                                    }
+                            .child(
+                                self.ib(cx, "选择私钥", "folder-open", false, |a, _, _| {
+                                    let tx = a.tx.clone();
+                                    let n = a.form_no;
+                                    a.state.run(async move {
+                                        if let Some(h) =
+                                            rfd::AsyncFileDialog::new().pick_file().await
+                                        {
+                                            let _ = tx.try_send(Msg::PickKey(
+                                                n,
+                                                h.path().to_string_lossy().into_owned(),
+                                            ));
+                                        }
+                                    })
                                 })
-                            })),
+                                .mb(px(3.)),
+                            ),
                     )
                 }
-                let existing = id.clone();
-                let saved = id.as_ref().is_some_and(|id| {
-                    self.connections.iter().any(|c| {
-                        c.id == *id
-                            && c.has_saved_secret
-                            && (c.auth_method == AuthMethod::PrivateKey) == self.key
-                    })
-                });
+                let saved = self.matching_login().map(|h| h.id.clone());
                 body = body
                     .child(
                         row()
                             .gap(px(12.))
                             .items_end()
                             .child(self.form_field(3, "用户名", w, cx))
-                            .child(self.form_field(
-                                4,
-                                if self.key { "私钥口令" } else { "密码" },
-                                w,
-                                cx,
-                            ))
-                            .child(self.ib(
-                                cx,
-                                "显示或隐藏凭据",
-                                if self.fields[4].read(cx).masked {
-                                    "eye"
-                                } else {
-                                    "eye-off"
-                                },
-                                false,
-                                move |a, _, c| {
-                                    if saved && !a.revealed && a.text(4, c).is_empty() {
-                                        if let Some(id) = existing.clone() {
-                                            let form = a.form_no;
-                                            let key = a.key;
-                                            let st = a.state.clone();
-                                            let tx = a.tx.clone();
-                                            a.state.run(async move {
-                                                let result = st.reveal(&id).await;
-                                                let _ =
-                                                    tx.try_send(Msg::Reveal(id, form, key, result));
-                                            });
-                                            return;
-                                        }
-                                    }
-                                    a.fields[4].update(c, |f, c| {
-                                        f.masked = !f.masked;
-                                        c.notify()
-                                    })
-                                },
-                            )),
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(if compact { 4. } else { 6. }))
+                                    .child(label(
+                                        if self.key { "私钥口令" } else { "密码" },
+                                        13.,
+                                        p.text,
+                                    ))
+                                    .child(
+                                        row().child(
+                                            self.field_box(&self.fields[4], w, cx)
+                                                .pr(px(3.))
+                                                .child(self.credential_visibility(saved, cx)),
+                                        ),
+                                    ),
+                            ),
                     )
                     .child(
-                        action(cx, "save-secret", |a, _, _| {
+                        action(cx, "save-secret", |a, _, c| {
                             a.save = !a.save;
                             a.checked = false;
-                            a.form_error.clear()
+                            a.form_error.clear();
+                            a.update_secret_hint(c);
                         })
-                        .gap(px(10.))
-                        .p(px(12.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(rgb(p.line))
+                        .aria_label("保存凭据")
+                        .gap(px(8.))
                         .child(self.check(self.save))
+                        .child(label("保存凭据", 13., p.text))
                         .child(
-                            col().child(label("保存凭据", 13., p.text)).child(label(
-                                "使用当前 Windows 用户的 DPAPI 加密，私钥文件不会被复制。",
+                            label(
+                                if self.key {
+                                    "由当前 Windows 用户加密，私钥文件不会被复制。"
+                                } else {
+                                    "由当前 Windows 用户加密保护。"
+                                },
                                 12.,
-                                p.dim,
-                            )),
+                                p.quiet,
+                            )
+                            .min_w_0(),
                         ),
                     );
                 let mut choices = row()
                     .bg(rgb(p.settings_switch.track))
-                    .p(px(2.))
-                    .rounded(px(7.));
+                    .p(px(3.))
+                    .rounded(px(8.));
                 for (mode, title) in [
                     (ShellIntegration::Off, "关闭"),
                     (ShellIntegration::Detect, "仅检测"),
@@ -390,14 +482,22 @@ impl Rusth {
                 };
                 body = body.child(
                     col()
-                        .gap(px(4.))
+                        .gap(px(if compact { 4. } else { 8. }))
                         .child(
                             row()
                                 .justify_between()
                                 .child(label("Shell 集成", 13., p.text))
                                 .child(choices),
                         )
-                        .child(label(hint, 12., p.dim)),
+                        .child(label(
+                            hint,
+                            12.,
+                            if self.shell_integration == ShellIntegration::Auto {
+                                p.warn
+                            } else {
+                                p.dim
+                            },
+                        )),
                 );
                 if id.is_some() {
                     "编辑连接"
@@ -434,7 +534,10 @@ impl Rusth {
             Modal::Password(c, _) => {
                 ok = "连接";
                 body = body
-                    .child(format!("{}@{}:{}", c.username, c.host, c.port))
+                    .child(
+                        label(format!("{}@{}:{}", c.username, c.host, c.port), 13., p.dim)
+                            .font_family("Consolas"),
+                    )
                     .child(self.form_field(
                         0,
                         if c.auth_method == AuthMethod::Password {
@@ -460,10 +563,16 @@ impl Rusth {
                             c.write_to_clipboard(ClipboardItem::new_string(fp.clone()))
                         })
                         .p(px(10.))
-                        .bg(rgb(p.raised))
-                        .rounded(px(6.))
-                        .gap(px(6.))
-                        .child(label(h.fingerprint.clone(), 12., p.text).font_family("Consolas"))
+                        .bg(rgb(p.field))
+                        .rounded(px(8.))
+                        .gap(px(8.))
+                        .hover(move |s| s.bg(rgb(p.hover)))
+                        .child(
+                            label(h.fingerprint.clone(), 13., p.text)
+                                .min_w_0()
+                                .flex_1()
+                                .font_family("Consolas"),
+                        )
                         .child(ico("copy", 14., p.dim)),
                     )
                     .child("请通过可信渠道与服务器管理员核对指纹。确认后将保存到本机。");
@@ -486,11 +595,13 @@ impl Rusth {
                 "删除连接"
             }
             Modal::Close(_) => {
+                danger = true;
                 body = body.child("SSH 会话将断开，未完成的传输可能中止，待删除操作将取消。");
                 ok = "断开并关闭";
                 "关闭标签页"
             }
             Modal::Quit => {
+                danger = true;
                 body = body.child(format!(
                     "退出后将断开 {} 个会话并取消未提交的操作。",
                     self.sessions.len()
@@ -547,8 +658,12 @@ impl Rusth {
                             p.text,
                         )
                         .font_family("Consolas")
+                        .id("paste-preview")
+                        .bg(rgb(p.field))
+                        .rounded(px(8.))
+                        .p(px(10.))
                         .max_h(px(220.))
-                        .overflow_hidden(),
+                        .overflow_y_scroll(),
                     );
                 ok = "继续粘贴";
                 "确认多行粘贴"
@@ -559,7 +674,7 @@ impl Rusth {
                 "常用命令"
             }
         };
-        let mut footer = row().justify_end().gap(px(9.));
+        let mut footer = row().flex_shrink_0().justify_end().gap(px(8.));
         if !matches!(m, Modal::AgentGuide { .. }) {
             footer = footer.child(self.btn(
                 cx,
@@ -568,28 +683,31 @@ impl Rusth {
                 } else {
                     "取消"
                 },
-                false,
+                ButtonKind::Quiet,
                 Self::cancel_modal,
             ));
         }
-        if wide {
-            footer = footer.child(self.btn(cx, "保存并连接", false, |a, w, c| {
-                a.confirm(true, w, c)
-            }))
+        if form {
+            footer = footer.child(self.btn(
+                cx,
+                "保存并连接",
+                ButtonKind::Secondary,
+                |a, w, c| a.confirm(true, w, c),
+            ))
         }
         footer = footer.child(
             self.btn(
                 cx,
                 if self.saving { "保存中…" } else { ok },
-                true,
+                if danger {
+                    ButtonKind::Danger
+                } else {
+                    ButtonKind::Primary
+                },
                 |a, w, c| a.confirm(false, w, c),
             )
-            .when(awaiting_target, |b| b.opacity(0.45).cursor_default())
-            .when(danger, |b| {
-                b.bg(rgb(p.bad))
-                    .border_color(rgb(p.bad))
-                    .text_color(rgb(p.danger_ink))
-                    .active(move |s| s.opacity(0.85))
+            .when(awaiting_target || self.saving, |b| {
+                b.opacity(0.5).cursor_default()
             }),
         );
         window_row()
@@ -599,28 +717,70 @@ impl Rusth {
             .bg(rgba(p.overlay))
             .child(
                 col()
-                    .w(px(if wide || matches!(m, Modal::McpSettings(_)) {
-                        576.
-                    } else {
-                        492.
-                    }))
+                    .w(px(
+                        if matches!(
+                            m,
+                            Modal::McpSettings(_) | Modal::Access(_) | Modal::FileAccess(_)
+                        ) {
+                            568.
+                        } else {
+                            490.
+                        },
+                    ))
                     .max_h(w.viewport_size().height - px(32.))
-                    .p(px(22.))
-                    .gap(px(18.))
-                    .bg(rgb(p.surface))
-                    .border_1()
-                    .border_color(rgb(p.line))
+                    .px(px(24.))
+                    .py(px(if compact { 16. } else { 24. }))
+                    .gap(px(if compact { 12. } else { 18. }))
+                    .bg(rgb(p.popup))
                     .rounded(px(14.))
                     .shadow_xl()
                     .child(
                         row()
-                            .child(label(title, 17., p.text).font_weight(FontWeight::SEMIBOLD))
+                            .flex_shrink_0()
+                            .gap(px(9.))
+                            .when(
+                                matches!(
+                                    m,
+                                    Modal::Remove(_) | Modal::Confirm(_, Job::Delete(..), _)
+                                ),
+                                |v| v.child(ico("trash-2", 18., p.bad)),
+                            )
+                            .child(
+                                label(title, 18., p.text)
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
                             .child(spacer())
-                            .child(self.ib(cx, "关闭弹窗", "x", false, Self::cancel_modal)),
+                            .child(
+                                self.ib(cx, "关闭弹窗", "x", false, Self::cancel_modal)
+                                    .mr(px(-5.)),
+                            ),
                     )
-                    .child(body.id("modal-body").overflow_y_scroll().min_h_0())
+                    .child(
+                        body.id(("modal-body", self.form_no))
+                            .overflow_y_scroll()
+                            .min_h_0(),
+                    )
                     .when(!self.form_error.is_empty(), |b| {
-                        b.child(label(self.form_error.clone(), 12., p.bad))
+                        b.child(
+                            row()
+                                .flex_shrink_0()
+                                .items_start()
+                                .gap(px(8.))
+                                .rounded(px(8.))
+                                .px(px(10.))
+                                .py(px(if compact { 6. } else { 10. }))
+                                .bg(Hsla::from(rgb(p.bad)).opacity(0.09))
+                                .child(ico("circle-x", 15., p.bad).mt(px(2.)))
+                                .child(
+                                    label(self.form_error.clone(), 13., p.bad)
+                                        .id("form-error")
+                                        .min_w_0()
+                                        .flex_1()
+                                        .max_h(px(84.))
+                                        .overflow_y_scroll(),
+                                ),
+                        )
                     })
                     .child(footer),
             )
@@ -628,7 +788,8 @@ impl Rusth {
     pub(super) fn check(&self, yes: bool) -> Div {
         let p = self.p;
         row()
-            .size(px(16.))
+            .size(px(15.))
+            .flex_shrink_0()
             .rounded(px(4.))
             .justify_center()
             .border_1()
@@ -662,22 +823,14 @@ impl Rusth {
             }
         };
         let width = match kind {
-            Popup::Settings => 328.,
+            Popup::Connection => 300.,
+            Popup::Settings => 368.,
             Popup::Add => 304.,
             Popup::Mcp => 344.,
             Popup::Command(_) => 164.,
             _ => 218.,
         };
-        let mut menu = col()
-            .p(px(7.))
-            .gap(px(2.))
-            .w(px(width))
-            .bg(rgb(p.surface))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(p.line))
-            .shadow_lg()
-            .occlude();
+        let mut menu = floating_panel(p).p(px(7.)).gap(px(2.)).w(px(width));
         let id = self.active;
         macro_rules! item {
             ($name:expr,$icon:expr,$f:expr) => {{
@@ -688,18 +841,94 @@ impl Rusth {
                         a.popup = None;
                         f(a, w, c)
                     })
-                    .h(px(32.))
+                    .h(px(33.))
                     .flex_shrink_0()
-                    .px(px(9.))
-                    .rounded(px(5.))
+                    .px(px(10.))
+                    .rounded(px(7.))
                     .gap(px(9.))
                     .hover(move |s| s.bg(rgb(p.hover)))
-                    .child(ico($icon, 14., p.dim))
-                    .child(label(name, 13., p.text).truncate()),
+                    .child(ico(
+                        $icon,
+                        15.,
+                        if $icon == "trash-2" { p.bad } else { p.dim },
+                    ))
+                    .child(
+                        label(name, 13., if $icon == "trash-2" { p.bad } else { p.text })
+                            .min_w_0()
+                            .truncate(),
+                    ),
                 );
             }};
         }
         match kind.clone() {
+            Popup::Connection => {
+                if let Some(t) = self.current() {
+                    let (state, color, latency) = self.connection_state(t);
+                    let value = |name: &'static str, text: String, copy: Option<&'static str>| {
+                        let content = label(text.clone(), 13., p.text)
+                            .id(name)
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .text_right()
+                            .font_family("Consolas")
+                            .when_some(copy, |v, caption| {
+                                let hint = SharedString::from(format!("{caption}\n{text}"));
+                                v.role(Role::Button)
+                                    .aria_label(caption)
+                                    .cursor_pointer()
+                                    .hover(move |v| v.text_color(rgb(p.accent)))
+                                    .tooltip(move |_, c| c.new(|_| Hint(hint.clone(), p)).into())
+                                    .on_click(cx.listener(move |a, _, _, c| {
+                                        a.copy(text.clone(), c);
+                                        c.stop_propagation();
+                                        c.notify()
+                                    }))
+                            });
+                        row()
+                            .gap(px(16.))
+                            .child(label(name, 12., p.quiet).flex_shrink_0())
+                            .child(content)
+                    };
+                    menu = menu
+                        .p(px(16.))
+                        .gap(px(10.))
+                        .child(
+                            row()
+                                .gap(px(7.))
+                                .child(dot(color).size(px(6.)))
+                                .child(label(state, 14., p.text).font_weight(FontWeight::SEMIBOLD))
+                                .child(spacer())
+                                .child(
+                                    self.ib(cx, "关闭连接详情", "x", false, |a, _, _| {
+                                        a.popup = None
+                                    })
+                                    .size(px(22.)),
+                                ),
+                        )
+                        .child(value("主机", t.host(), Some("点击复制主机地址")))
+                        .when(!t.cwd.is_empty(), |m| {
+                            m.child(value("工作目录", t.cwd.clone(), Some("点击复制工作目录")))
+                        })
+                        .child(value(
+                            "往返延迟",
+                            latency.unwrap_or_else(|| "-- ms".into()),
+                            None,
+                        ))
+                        .child(value(
+                            "协议",
+                            if t.agent.is_some() {
+                                "SSH / PTY"
+                            } else {
+                                "SSH / PTY + SFTP"
+                            }
+                            .into(),
+                            None,
+                        ))
+                        .child(value("编码", "UTF-8".into(), None));
+                }
+            }
             Popup::Mcp => {
                 menu = menu
                     .p(px(14.))
@@ -744,16 +973,30 @@ impl Rusth {
                                     p.text,
                                 )),
                             )
-                            .child(self.btn(cx, "配置指南", false, Self::show_agent_guide)),
+                            .child(self.btn(cx, "配置指南", ButtonKind::Secondary, Self::show_agent_guide)),
                     )
                     .child(row().justify_between().child(label(match self.prefs.mcp.mode {
                         prefs::McpMode::Strict=>"严格模式",
                         prefs::McpMode::Standard=>"标准模式",
                         prefs::McpMode::Automation=>"自动化模式"
-                    },12.,p.dim)).child(self.btn(cx,"权限设置",false,Self::show_mcp_settings)));
+                    },12.,p.dim)).child(self.btn(cx,"权限设置",ButtonKind::Secondary,Self::show_mcp_settings)));
             }
             Popup::Settings => {
-                menu = menu.child(label("外观", 12., p.quiet).px(px(8.)).py(px(5.)));
+                menu = menu.child(
+                    row()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .child(label("外观", 12., p.quiet))
+                        .child(spacer())
+                        .child(label(
+                            concat!("Rusth v", env!("CARGO_PKG_VERSION")),
+                            12.,
+                            p.quiet,
+                        )),
+                );
+                // Keep persisted divider IDs compatible with older profiles.
+                const GAPS: [(&str, usize); 4] =
+                    [("关闭", 0), ("留白", 3), ("渐淡", 1), ("实线", 2)];
                 menu = menu
                     .child(self.setting(
                         cx,
@@ -762,12 +1005,23 @@ impl Rusth {
                         self.prefs.theme,
                         |p, i| p.theme = i,
                     ))
+                    .child(
+                        self.setting(
+                            cx,
+                            "命令间隔",
+                            GAPS.map(|(name, _)| name),
+                            GAPS.iter()
+                                .position(|&(_, id)| id == self.prefs.divider)
+                                .unwrap_or(2),
+                            |p, i| p.divider = GAPS[i].1,
+                        ),
+                    )
                     .child(self.setting(
                         cx,
-                        "命令分隔线",
-                        ["关闭", "渐淡", "实线"],
-                        self.prefs.divider,
-                        |p, i| p.divider = i,
+                        "连接图标",
+                        ["像素风景", "简约"],
+                        usize::from(self.prefs.simple_icons),
+                        |p, i| p.simple_icons = i == 1,
                     ))
                     .child(self.setting(
                         cx,
@@ -777,14 +1031,7 @@ impl Rusth {
                         |p, i| p.cursor = i,
                     ));
                 menu = menu
-                    .child(
-                        label("文件", 12., p.quiet)
-                            .px(px(8.))
-                            .py(px(5.))
-                            .mt(px(4.))
-                            .border_t_1()
-                            .border_color(rgb(p.line)),
-                    )
+                    .child(label("文件", 12., p.quiet).px(px(8.)).py(px(5.)).mt(px(9.)))
                     .child(self.setting(
                         cx,
                         "返回上一级",
@@ -813,6 +1060,7 @@ impl Rusth {
                         })),
                 );
                 if self.current().is_some() {
+                    menu = menu.child(div().h(px(1.)).mx(px(7.)).my(px(5.)).bg(rgb(p.line)));
                     item!("断开当前会话", "plug", move |a, w, c| a
                         .request_close(id, w, c))
                 }

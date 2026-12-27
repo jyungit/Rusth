@@ -7,8 +7,8 @@ impl Rusth {
         let id = t.id;
         let count = t.tasks.len() + usize::from(t.job.is_some());
         let footer = row()
-            .h(px(34.))
-            .px(px(6.))
+            .h(px(35.))
+            .mx(px(13.))
             .flex_shrink_0()
             .border_t_1()
             .border_color(rgb(p.line))
@@ -49,7 +49,7 @@ impl Rusth {
             }
             for (i, record) in t.tasks.iter().enumerate() {
                 let (state, color, message) = match &record.result {
-                    Ok(Completion::Finished(s)) => ("已完成", p.accent, s),
+                    Ok(Completion::Finished(s)) => ("已完成", p.online, s),
                     Ok(Completion::Cancelled(s)) => ("已取消", p.dim, s),
                     Err(s) => ("失败", p.bad, s),
                 };
@@ -87,11 +87,9 @@ impl Rusth {
                 );
             }
             let heading = row()
-                .h(px(31.))
+                .h(px(35.))
                 .flex_shrink_0()
                 .px(px(10.))
-                .border_t_1()
-                .border_color(rgb(p.line))
                 .child(label("本次会话任务", 12., p.text).font_weight(FontWeight::SEMIBOLD))
                 .child(spacer())
                 .when(!t.tasks.is_empty(), |v| {
@@ -108,7 +106,15 @@ impl Rusth {
                         .child(label("清空记录", 12., p.dim)),
                     )
                 });
-            panel = panel.child(heading).child(list);
+            panel = panel.child(
+                col()
+                    .mx(px(8.))
+                    .my(px(6.))
+                    .rounded(px(9.))
+                    .bg(rgb(p.field))
+                    .child(heading)
+                    .child(list),
+            );
         }
         panel.child(footer)
     }

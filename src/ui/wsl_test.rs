@@ -146,7 +146,7 @@ impl Trial {
         let (width, height) = image.dimensions();
         let scale = width as f32 / f32::from(w.viewport_size().width);
         let top = f32::from(w.pixel_snap(px(views::TITLE_BAR_HEIGHT))) * scale;
-        let track = top.round() as u32..height - (26. * scale).round() as u32;
+        let track = top.round() as u32..height;
         let green = |y: u32| image.get_pixel(1, y)[1];
         let y = track.clone().max_by_key(|&row| green(row)).unwrap();
         let offset = (track.len() as f32 * 0.075) as u32;
@@ -199,22 +199,32 @@ impl Trial {
     }
 }
 
+// The terminal uses the same two insets in both sidebar modes. Measure columns
+// with the active font, rather than relying on a particular installed font.
+fn check_panel_grid(t: &Session) {
+    let term = &t.term;
+    let width = 960. - 360. - 2. * 20. - 26.;
+    assert_eq!(term.rect.size.width, px(width));
+    assert_eq!(term.size().0, (width / term.cw).floor() as u32);
+}
+
 // Exercise the sidebar using its actual hit targets at 960 x 640.
 fn panel_mouse(step: usize, w: &mut Window, cx: &mut App) {
+    use super::smoke::press;
     use MouseButton::{Left, Right};
     let (x, y, button) = match step {
-        66 => (710., 64., Some(Left)),   // Command tab, file width = 360
-        67 => (784., 135., Some(Right)), // First recent command
-        68 => (814., 159., Some(Left)),  // Pin
-        69 => (912., 135., None),        // Hover the pinned command
-        70 => (774., 135., Some(Left)),  // Insert
-        72 => (912., 135., Some(Left)),  // Send
-        73 => (938., 135., Some(Left)),  // More
-        75 => (638., 64., Some(Left)),   // File tab, shared width = 360
-        94 => (916., 555., Some(Left)),  // Undo batch deletion
-        98 => (917., 597., Some(Left)),  // Open task center
-        99 => (935., 430., Some(Left)),  // Retry download
-        102 => (913., 391., Some(Left)), // Clear ended tasks
+        66 => return press(w, cx, "命令"),
+        67 => (784., 140., Some(Right)), // First recent command
+        68 => return press(w, cx, "置顶"),
+        69 => (912., 140., None),       // Hover the pinned command
+        70 => (774., 140., Some(Left)), // Insert
+        72 => (912., 140., Some(Left)), // Send
+        73 => (938., 140., Some(Left)), // More
+        75 => return press(w, cx, "文件"),
+        94 => return press(w, cx, "撤销"),
+        98 => return press(w, cx, "task-center"),
+        99 => return press(w, cx, "重试传输"),
+        102 => return press(w, cx, "clear-tasks"),
         _ => return,
     };
     let position = point(px(x), px(y));
@@ -983,7 +993,8 @@ impl Rusth {
                 );
             }
             67 => {
-                wait!(self.prefs.commands && t.unwrap().term.size().0 == 77);
+                wait!(self.prefs.commands);
+                check_panel_grid(t.unwrap());
                 assert_eq!(self.prefs.sidebar_width(), 360.);
                 eprintln!("Command panel: {} cols", t.unwrap().term.size().0);
             }
@@ -1020,7 +1031,8 @@ impl Rusth {
             }
             75 => wait!(self.popup.is_none()),
             76 => {
-                wait!(!self.prefs.commands && t.unwrap().term.size().0 == 77);
+                wait!(!self.prefs.commands);
+                check_panel_grid(t.unwrap());
                 assert_eq!(self.prefs.sidebar_width(), 360.);
                 let t = self.tab(id).unwrap();
                 t.selection

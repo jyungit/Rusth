@@ -1,5 +1,10 @@
 use super::controls::*;
 use super::*;
+const SIDEBAR_HEADER: f32 = 49.;
+const FILTER_HEIGHT: f32 = 42.;
+const PATH_HEIGHT: f32 = 32.;
+pub(super) const FILE_HEIGHT: f32 = 32.;
+
 struct CommandPreview(SharedString, Palette);
 impl Render for CommandPreview {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -8,12 +13,10 @@ impl Render for CommandPreview {
             .max_w(px(480.).min(w.viewport_size().width - px(24.)))
             .max_h(w.viewport_size().height * 0.5)
             .overflow_hidden()
-            .p(px(10.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(rgb(p.line))
-            .bg(rgb(p.raised))
-            .shadow_md()
+            .p(px(12.))
+            .rounded(px(9.))
+            .bg(rgb(p.popup))
+            .shadow_lg()
             .gap(px(4.))
             .child(
                 label(self.0.clone(), 13., p.text)
@@ -36,39 +39,50 @@ impl Rusth {
     pub(super) fn connection_panel(&self, t: &Session, cx: &Context<Self>) -> Div {
         let p = self.p;
         let id = t.id;
-        let mut panel = col()
-            .occlude()
-            .w(px(408.))
-            .gap(px(11.))
-            .bg(rgb(p.surface))
-            .border_1()
-            .border_color(rgb(p.line))
-            .rounded(px(12.))
-            .p(px(18.))
-            .shadow_lg();
+        let mut panel = floating_panel(p).w(px(412.)).gap(px(14.)).p(px(22.)).child(
+            row()
+                .gap(px(9.))
+                .child(if t.failed.is_some() {
+                    ico("circle-x", 18., p.bad)
+                } else {
+                    busy_icon(p, cx).size(px(17.))
+                })
+                .child(
+                    label(self.connection_state(t).0, 17., p.text)
+                        .line_height(px(23.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(spacer())
+                .child(label(t.c.name.clone(), 13., p.dim).min_w_0().truncate()),
+        );
         if let Some(err) = &t.failed {
             let c = t.c.clone();
             let h = c.clone();
             panel = panel
-                .child(label("连接已断开", 15., p.bad).font_weight(FontWeight::SEMIBOLD))
                 .child(
-                    label(err.clone(), 13., p.dim)
+                    label(err.trim().to_owned(), 13., p.dim)
                         .id("connection-error")
-                        .max_h(px(144.))
+                        .max_h(px(133.))
                         .overflow_y_scroll(),
                 )
                 .child(
                     row()
                         .gap(px(8.))
-                        .child(self.btn(cx, "重试", true, move |a, w, cx| {
+                        .justify_end()
+                        .child(self.btn(
+                            cx,
+                            "修改凭据",
+                            ButtonKind::Secondary,
+                            move |a, w, cx| {
+                                a.show(
+                                    Modal::Password(h.clone(), Some(LoginTarget::Replace(id))),
+                                    w,
+                                    cx,
+                                )
+                            },
+                        ))
+                        .child(self.btn(cx, "重试", ButtonKind::Primary, move |a, w, cx| {
                             a.start(c.clone(), None, Some(LoginTarget::Replace(id)), None, w, cx)
-                        }))
-                        .child(self.btn(cx, "修改凭据", false, move |a, w, cx| {
-                            a.show(
-                                Modal::Password(h.clone(), Some(LoginTarget::Replace(id))),
-                                w,
-                                cx,
-                            )
                         })),
                 )
         } else {
@@ -82,7 +96,13 @@ impl Rusth {
                         .child(ico(
                             if t.stage > i { "circle-check" } else { "clock" },
                             15.,
-                            if t.stage > i { p.accent } else { p.dim },
+                            if t.stage > i {
+                                p.online
+                            } else if t.stage == i {
+                                p.accent
+                            } else {
+                                p.quiet
+                            },
                         ))
                         .child(label(
                             name,
@@ -92,15 +112,29 @@ impl Rusth {
                 )
             }
             if let Some((h, changed)) = t.trust.clone() {
-                panel = panel.child(self.btn(cx, "核对主机指纹", true, move |a, w, c| {
-                    a.show(Modal::Host(id, h.clone(), changed), w, c)
-                }))
+                panel = panel.child(self.btn(
+                    cx,
+                    "核对主机指纹",
+                    ButtonKind::Primary,
+                    move |a, w, c| a.show(Modal::Host(id, h.clone(), changed), w, c),
+                ))
             }
-            panel = panel.child(self.btn(cx, "取消连接", false, move |a, w, c| a.close(id, w, c)))
+            panel = panel.child(self.btn(
+                cx,
+                "取消连接",
+                ButtonKind::Secondary,
+                move |a, w, c| a.close(id, w, c),
+            ))
         }
         window_row().top_0().bottom_0().child(panel)
     }
-    pub(super) fn workspace(&self, t: &Session, w: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn workspace(
+        &self,
+        t: &Session,
+        show_badge: bool,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let p = self.p;
         let id = t.id;
         let width = f32::from(w.viewport_size().width);
@@ -109,7 +143,7 @@ impl Rusth {
         let side = self.prefs.sidebar && t.agent.is_none();
         let view = cx.entity();
         let show_minimap = t.term.markers.len() > 2 && !t.term.alt();
-        let margin = px(14.);
+        let margin = px(20.);
         let minimap_width = px(26.);
         let mut surface = div()
             .absolute()
@@ -119,8 +153,8 @@ impl Rusth {
             } else {
                 margin
             })
-            .top(px(10.))
-            .bottom(px(12.))
+            .top(px(14.))
+            .bottom(px(14.))
             .overflow_hidden()
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(
@@ -176,7 +210,11 @@ impl Rusth {
                     }
                     view.update(c, |a, c| {
                         if let Some(t) = a.sessions.iter_mut().find(|t| t.id == id) {
-                            t.term.paint(bounds, &a.prefs, a.p, focused, w, c)
+                            let resized = bounds != t.term.rect;
+                            t.term.paint(bounds, &a.prefs, a.p, focused, w, c);
+                            if resized || show_badge != t.term.has_badge_space() {
+                                c.notify();
+                            }
                         }
                     })
                 },
@@ -189,6 +227,7 @@ impl Rusth {
             .min_w_0()
             .flex_1()
             .bg(rgb(p.term))
+            .when(side && !narrow, |host| host.rounded_tr(px(11.)))
             .overflow_hidden()
             .child(surface);
         if t.term.scrollable() {
@@ -198,8 +237,8 @@ impl Rusth {
                     .id("term-scroll")
                     .absolute()
                     .right(px(4.))
-                    .top(px(10.))
-                    .bottom(px(12.))
+                    .top(px(14.))
+                    .bottom(px(14.))
                     .w(px(10.))
                     .cursor_pointer()
                     .on_mouse_down(
@@ -237,12 +276,15 @@ impl Rusth {
             )
         }
         if show_minimap {
-            let cap = (((f32::from(w.viewport_size().height) - 105.) / 14.) as usize).clamp(6, 40);
+            let cap =
+                (((f32::from(w.viewport_size().height) - super::views::TITLE_BAR_HEIGHT - 86.)
+                    / 14.) as usize)
+                    .clamp(6, 40);
             let start = t.term.markers.len().saturating_sub(cap);
             let mut ticks = col()
                 .absolute()
-                .top(px(14.))
-                .bottom(px(18.))
+                .top(px(43.))
+                .bottom(px(43.))
                 .right(margin)
                 .w(minimap_width)
                 .justify_center();
@@ -311,10 +353,8 @@ impl Rusth {
                                 .truncate()
                                 .py(px(5.))
                                 .px(px(8.))
-                                .bg(rgb(p.raised))
-                                .border_1()
-                                .border_color(rgb(p.line))
-                                .rounded(px(6.))
+                                .bg(rgb(p.popup))
+                                .rounded(px(7.))
                                 .shadow_md(),
                         )
                     }),
@@ -322,8 +362,22 @@ impl Rusth {
             }
             host = host.child(ticks)
         }
+        if show_badge {
+            host = host.child(
+                self.connection_badge(t, cx)
+                    .absolute()
+                    .top(px(14.))
+                    .right(margin)
+                    .occlude(),
+            );
+        }
         let spine = motion::spine(t, p, w, cx);
-        let mut workspace = row().relative().size_full().child(host).child(spine);
+        let mut workspace = row()
+            .relative()
+            .size_full()
+            .bg(rgb(p.sidebar_bg))
+            .child(host)
+            .child(spine);
         if side {
             workspace = workspace
                 .child(
@@ -347,7 +401,6 @@ impl Rusth {
                         .right(px(sw - 4.))
                         .w(px(8.))
                         .cursor(CursorStyle::ResizeLeftRight)
-                        .hover(move |s| s.bg(Hsla::from(rgb(p.accent)).opacity(0.2)))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|a, _, _, _| a.side_drag = true),
@@ -361,16 +414,14 @@ impl Rusth {
         let id = t.id;
         let commands = self.prefs.commands;
         let mut header = row()
-            .h(px(40.))
+            .h(px(SIDEBAR_HEADER))
             .flex_shrink_0()
-            .px(px(9.))
-            .gap(px(3.))
-            .border_b_1()
-            .border_color(rgb(p.line));
+            .px(px(12.))
+            .gap(px(4.));
         let mut switch = row()
             .bg(rgb(p.sidebar_switch.track))
-            .rounded(px(7.))
-            .p(px(2.));
+            .rounded(px(9.))
+            .p(px(3.));
         for (mode, name, icon) in [(false, "文件", "folder"), (true, "命令", "terminal")] {
             let active = mode == commands;
             switch = switch.child(
@@ -382,16 +433,17 @@ impl Rusth {
                     a.filter.update(c, |f, c| f.set("", c));
                     w.focus(&a.file_focus, c)
                 })
-                .h(px(25.))
-                .px(px(10.))
-                .gap(px(5.))
-                .rounded(px(6.))
-                .when(active, |v| v.bg(rgb(p.sidebar_switch.selected)).shadow_sm())
-                .child(ico(icon, 14., if active { p.accent } else { p.dim }))
-                .child(
-                    label(name, 12., if active { p.accent } else { p.dim })
-                        .font_weight(FontWeight::SEMIBOLD),
-                ),
+                .h(px(28.))
+                .px(px(11.))
+                .gap(px(6.))
+                .rounded(px(7.))
+                .when(active, |v| {
+                    v.bg(rgb(p.sidebar_switch.selected))
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .when(!active, |v| v.hover(move |s| s.bg(rgb(p.hover))))
+                .child(ico(icon, 15., if active { p.text } else { p.dim }))
+                .child(label(name, 13., if active { p.text } else { p.dim })),
             )
         }
         header = header.child(switch).child(spacer()).child(self.ib(
@@ -431,16 +483,16 @@ impl Rusth {
             .h_full()
             .flex_shrink_0()
             .bg(rgb(p.sidebar_bg))
-            .border_l_1()
-            .border_color(rgb(p.line))
             .child(header);
         if self.filter_open {
             panel = panel.child(
                 row()
-                    .px(px(9.))
-                    .py(px(6.))
+                    .px(px(12.))
+                    .h(px(FILTER_HEIGHT))
+                    .pb(px(10.))
+                    .flex_shrink_0()
                     .gap(px(4.))
-                    .child(self.field_box(&self.filter, w, cx))
+                    .child(self.field_box(&self.filter, w, cx).h(px(PATH_HEIGHT)))
                     .child(self.ib(cx, "收起搜索", "x", false, Self::toggle_filter)),
             )
         }
@@ -449,13 +501,17 @@ impl Rusth {
         }
         let path = t.path.clone();
         let mut nav = row()
-            .px(px(8.))
-            .h(px(37.))
+            .mx(px(12.))
+            .mb(px(10.))
+            .h(px(PATH_HEIGHT))
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(rgb(p.line));
+            .rounded(px(7.))
+            .pr(px(4.))
+            .when(!self.editing_path, |r| {
+                r.pl(px(5.)).bg(Hsla::from(rgb(p.text)).opacity(0.05))
+            });
         if self.editing_path {
-            nav = nav.child(self.field_box(&self.path_input, w, cx))
+            nav = nav.child(self.field_box(&self.path_input, w, cx).h(px(PATH_HEIGHT)))
         } else {
             let parts = path
                 .split('/')
@@ -542,7 +598,15 @@ impl Rusth {
                             Some(a.file_row(None, id, None, w, c))
                         } else {
                             let k = *visible.get(i - 1)?;
-                            Some(a.file_row(t.files.get(k), id, Some(k), w, c))
+                            let row = a.file_row(t.files.get(k), id, Some(k), w, c);
+                            let selected = &t.selection.indices;
+                            let joins =
+                                |at: usize| visible.get(at).is_some_and(|j| selected.contains(j));
+                            // Join adjacent visible selections, including in filtered lists.
+                            Some(row.when(selected.contains(&k), |r| {
+                                r.when(i > 1 && joins(i - 2), |r| r.rounded_t(px(0.)))
+                                    .when(joins(i), |r| r.rounded_b(px(0.)))
+                            }))
                         }
                     })
                     .collect::<Vec<_>>()
@@ -558,9 +622,13 @@ impl Rusth {
             let retry = target.clone();
             panel = panel.child(
                 row()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .px(px(10.))
-                    .py(px(5.))
+                    .py(px(6.))
+                    .mx(px(8.))
+                    .mb(px(6.))
+                    .rounded(px(8.))
+                    .bg(Hsla::from(rgb(p.bad)).opacity(0.08))
                     .flex_shrink_0()
                     .child(ico("circle-x", 15., p.bad))
                     .child(
@@ -571,7 +639,7 @@ impl Rusth {
                             .max_h(px(76.))
                             .overflow_y_scroll(),
                     )
-                    .child(self.btn(cx, "重试", false, move |a, _, _| {
+                    .child(self.btn(cx, "重试", ButtonKind::Secondary, move |a, _, _| {
                         a.navigate(id, retry.clone(), direction)
                     })),
             );
@@ -629,7 +697,12 @@ impl Rusth {
                         c.notify()
                     }),
                 )
-                .child(list.when(t.changing_directory(), |v| v.opacity(0.42)))
+                .child(
+                    div()
+                        .size_full()
+                        .px(px(8.))
+                        .child(list.when(t.changing_directory(), |v| v.opacity(0.42))),
+                )
                 .when(t.changing_directory(), |v| {
                     v.child(
                         col()
@@ -644,8 +717,8 @@ impl Rusth {
                     v.child(
                         label(text, 12., p.dim)
                             .absolute()
-                            .top(px(37.))
-                            .left(px(12.)),
+                            .top(px(FILE_HEIGHT + 8.))
+                            .left(px(20.)),
                     )
                 }),
         );
@@ -693,9 +766,11 @@ impl Rusth {
                 .id("local-changes")
                 .max_h(px(164.))
                 .overflow_y_scroll()
-                .border_t_1()
-                .border_color(rgb(p.line))
-                .p(px(8.))
+                .mx(px(8.))
+                .my(px(6.))
+                .rounded(px(8.))
+                .bg(rgb(p.field))
+                .p(px(10.))
                 .child(label(format!("本地更改  {}", t.edits.len()), 12., p.dim));
             for (i, e) in t.edits.iter().enumerate() {
                 let path = e.remote_path.clone();
@@ -771,9 +846,11 @@ impl Rusth {
                     .tooltip(move |_, c| c.new(|_| Hint(text.clone(), p)).into()),
             )
             .child(
-                action(cx, "toggle-favorite", move |a, _, _| {
-                    a.toggle_favorite(path.clone())
-                })
+                action(
+                    cx,
+                    ("toggle-favorite", index.map_or(0, |i| i + 1)),
+                    move |a, _, _| a.toggle_favorite(path.clone()),
+                )
                 .aria_label(if saved { "取消收藏" } else { "收藏" })
                 .size(px(28.))
                 .flex_shrink_0()
@@ -787,18 +864,15 @@ impl Rusth {
                 }),
             )
         };
-        let drop = col()
+        let drop = floating_panel(p)
             .absolute()
-            .top(px(if self.filter_open { 123. } else { 79. }))
-            .left(px(8.))
-            .right(px(36.))
-            .bg(rgb(p.raised))
-            .occlude()
-            .border_1()
-            .border_color(rgb(p.line))
-            .rounded(px(7.))
-            .shadow_lg()
-            .p(px(4.))
+            .top(px(SIDEBAR_HEADER
+                + PATH_HEIGHT
+                + 6.
+                + if self.filter_open { FILTER_HEIGHT } else { 0. }))
+            .left(px(12.))
+            .right(px(44.))
+            .p(px(5.))
             .child(path_row(t.path.clone(), None));
         let favs = self.other_favorites(cx);
         if favs.is_empty() {
@@ -866,9 +940,12 @@ impl Rusth {
                 .max(1.);
             panel = panel.child(
                 row()
-                    .bg(rgb(p.raised))
+                    .mx(px(8.))
+                    .my(px(6.))
+                    .rounded(px(8.))
+                    .bg(Hsla::from(rgb(p.warn)).opacity(0.09))
                     .gap(px(6.))
-                    .p(px(9.))
+                    .p(px(8.))
                     .child(
                         label(
                             format!("{n} 秒后删除 {}", name.rsplit('/').next().unwrap_or(name)),
@@ -879,7 +956,7 @@ impl Rusth {
                         .min_w_0()
                         .flex_1(),
                     )
-                    .child(self.btn(cx, "撤销", false, move |a, _, _| {
+                    .child(self.btn(cx, "撤销", ButtonKind::Secondary, move |a, _, _| {
                         if let Some(t) = a.tab(id) {
                             t.pending = None
                         }
@@ -900,12 +977,18 @@ impl Rusth {
         let mut r = row()
             .id(("row", index.map_or(0, |n| n + 1)))
             .w_full()
-            .h(px(28.))
-            .px(px(12.))
-            .gap(px(8.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(p.raised)));
+            .h(px(FILE_HEIGHT))
+            .rounded(px(7.))
+            .px(px(11.))
+            .gap(px(9.))
+            .cursor_pointer();
         let t = self.get(id).unwrap();
+        let selected = index.is_some_and(|i| t.selection.indices.contains(&i));
+        r = r.when_else(
+            selected,
+            |v| v.bg(rgb(p.selected)),
+            |v| v.hover(move |s| s.bg(rgb(p.hover))),
+        );
         let Some(e) = e else {
             let single = self.prefs.parent_single_click;
             let clicks = if single { 1 } else { 2 };
@@ -916,7 +999,7 @@ impl Rusth {
             };
             return r
                 .aria_label(hint)
-                .child(ico("arrow-up", 14., p.quiet))
+                .child(ico("arrow-up", 16., p.quiet))
                 .child(label("..", 13., p.dim))
                 .when(t.path == "/" || t.path.is_empty(), |v| {
                     v.opacity(0.5).cursor_default()
@@ -934,7 +1017,7 @@ impl Rusth {
         let name = e.name.clone();
         let is_dir = e.kind == RemoteEntryKind::Directory;
         let glyph = if is_dir {
-            "folder"
+            "folder-filled"
         } else {
             match name
                 .rsplit('.')
@@ -951,7 +1034,7 @@ impl Rusth {
             }
         };
         let color = match glyph {
-            "folder" => p.folder,
+            "folder-filled" => p.folder,
             "file-archive" => p.warn,
             "file-code" => p.info,
             "file-image" => p.image,
@@ -961,8 +1044,8 @@ impl Rusth {
         {
             return r
                 .bg(rgb(p.soft))
-                .child(ico(glyph, 15., color))
-                .child(self.field_box(&self.fields[0], w, cx).h(px(25.)))
+                .child(ico(glyph, 16., color))
+                .child(self.field_box(&self.fields[0], w, cx).h(px(28.)))
                 .child(self.ib(cx, "确认重命名", "check", true, |a, w, c| {
                     a.confirm(false, w, c)
                 }))
@@ -980,7 +1063,6 @@ impl Rusth {
         let d = e.clone();
         let index = index.unwrap();
         r = r
-            .when(t.selection.indices.contains(&index), |v| v.bg(rgb(p.soft)))
             .when(t.locked(&e.path), |v| v.opacity(0.5))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1022,24 +1104,29 @@ impl Rusth {
                     c.notify()
                 }),
             )
-            .child(ico(glyph, 15., color))
-            .child(label(name, 13., p.filename).flex_1().truncate())
+            .child(ico(glyph, 16., color))
             .child(
-                label(
-                    if is_dir {
-                        "文件夹".into()
-                    } else {
-                        format_size(e.size)
-                    },
-                    11.,
-                    p.quiet,
-                )
-                .font_family("Consolas"),
+                label(name, 13., if selected { p.text } else { p.filename })
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
             )
-            .child(
-                label(date, 11., p.quiet)
+            .when(!is_dir, |r| {
+                r.child(
+                    label(
+                        format_size(e.size),
+                        12.,
+                        if selected { p.text } else { p.quiet },
+                    )
                     .font_family("Consolas")
-                    .w(px(42.))
+                    .flex_shrink_0(),
+                )
+            })
+            .child(
+                label(date, 12., if selected { p.text } else { p.quiet })
+                    .font_family("Consolas")
+                    .w(px(43.))
+                    .flex_shrink_0()
                     .text_right(),
             );
         r
@@ -1052,7 +1139,8 @@ impl Rusth {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p(px(6.));
+            .px(px(8.))
+            .pb(px(8.));
         let mut entries = self
             .prefs
             .history
@@ -1082,9 +1170,7 @@ impl Rusth {
                         .gap(px(6.))
                         .h(px(28.))
                         .flex_shrink_0()
-                        .when(section.is_some(), |v| {
-                            v.mt(px(6.)).border_t_1().border_color(rgb(p.line))
-                        })
+                        .when(section.is_some(), |v| v.mt(px(12.)))
                         .child(ico(
                             icon,
                             13.,
@@ -1138,7 +1224,7 @@ impl Rusth {
                     .flex_shrink_0()
                     .rounded(px(6.))
                     .pr(px(3.))
-                    .hover(move |s| s.bg(rgb(p.raised)))
+                    .hover(move |s| s.bg(rgb(p.hover)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |a, e: &MouseDownEvent, _, c| {

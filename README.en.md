@@ -46,13 +46,15 @@ Get-FileHash -Path .\Rusth-*-windows-x64* -Algorithm SHA256
 4. **Reuse commands.** In Commands (命令), click a command to insert it for editing. To run a single-line command immediately, hover over it and click `↵`. Right-click to pin a command. Click a marker on the right edge of the terminal to jump back to earlier output.
 5. **Check command results.** When the shell sends command markers, the divider shows the result and elapsed time. Hover over a marker at the right edge of the terminal to see the exit code. If you only see dividers in Bash 4.4 or later or in Zsh, edit the connection, set [Shell integration](docs/usage.md#命令分隔线与-shell-集成) (Shell 集成) to Automatic (自动), save and reconnect.
 
+Switch between grid and list views in the connection library. Press `Ctrl+F` to search and click `…` for connection actions. In a terminal, click the latency label in the upper right to see session details.
+
 Press `Ctrl+Tab` to switch sessions and `Ctrl+B` to toggle the sidebar. When Vim or tmux uses the alternate screen, Rusth passes `Ctrl+B` through to the remote program. Use `Ctrl+Shift+B` for the sidebar instead. See [shortcuts and file management](docs/usage.md#常用操作).
 
 ## Give an agent terminal access (optional)
 
 The local MCP server is disabled by default. Rusth handles SSH login, so you can keep passwords and private keys out of the agent conversation.
 
-1. Click the MCP icon beside the connection search box and check 启用 MCP 服务器. Open the setup guide (配置指南) to configure `rusth-mcp.exe` as a local stdio server in your client.
+1. Click MCP at the top right of the connection library and check 启用 MCP 服务器. Open the setup guide (配置指南) to configure `rusth-mcp.exe` as a local stdio server in your client.
 2. Ask your agent to “Connect to WSL Ubuntu through Rusth, show the working directory, then release access.” Replace `WSL Ubuntu` with a saved connection name or part of a host address. You can also right-click a host card and select Agent 控制.
 3. In Standard mode an exact request for a host you opened for agent control can connect immediately. When prompted, verify the target and pairing ID. For unattended tasks, choose Automation in MCP → 权限设置, pair a trusted client and select hosts. The agent chooses local and remote paths for each transfer without folder prompts.
 4. Use independent sessions for multiple hosts, run Bash scripts, page through command output and transfer files or directories. The agent tab lets you pause, take over, cancel transfers or stop the agent.

@@ -750,6 +750,10 @@ impl TextInput {
             scroll: px(0.),
         }
     }
+    pub fn set_placeholder(&mut self, hint: &'static str, cx: &mut Context<Self>) {
+        self.placeholder = hint.into();
+        cx.notify();
+    }
     pub fn set(&mut self, s: &str, cx: &mut Context<Self>) {
         self.content = s.to_owned().into();
         self.selected_range = s.len()..s.len();

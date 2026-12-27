@@ -207,6 +207,7 @@ enum Modal {
 }
 #[derive(Clone)]
 enum Popup {
+    Connection,
     Mcp,
     Settings,
     Add,
@@ -406,6 +407,7 @@ impl Rusth {
             file_drag: None,
             refresh: 0,
         };
+        app.sync_host_icons();
         if app.prefs.mcp_enabled {
             app.enable_mcp();
         }
@@ -449,6 +451,7 @@ mod actions;
 mod agent_control;
 mod controls;
 mod files;
+mod library;
 mod mcp;
 mod mcp_settings;
 mod motion;

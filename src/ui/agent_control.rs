@@ -69,7 +69,7 @@ impl Rusth {
                 } else {
                     title
                 },
-                false,
+                ButtonKind::Secondary,
                 move |a, _, c| {
                     c.write_to_clipboard(ClipboardItem::new_string(value.clone()));
                     if let Some(Modal::AgentGuide { copied, .. }) = &mut a.modal {
@@ -91,8 +91,8 @@ impl Rusth {
                 row()
                     .gap(px(8.))
                     .p(px(8.))
-                    .rounded(px(6.))
-                    .bg(rgb(p.raised))
+                    .rounded(px(8.))
+                    .bg(rgb(p.field))
                     .child(
                         label(path.to_owned(), 12., p.text)
                             .font_family("Consolas")
@@ -352,36 +352,49 @@ impl Rusth {
             },
         };
         let button = |text, primary, next| {
-            self.btn(cx, text, primary, move |a, _, c| {
-                a.change_control(id, next, c)
-            })
+            self.btn(
+                cx,
+                text,
+                if primary {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                },
+                move |a, _, c| a.change_control(id, next, c),
+            )
         };
         let mut bar = row()
             .h(px(46.))
             .flex_shrink_0()
             .px(px(14.))
             .gap(px(9.))
-            .bg(rgb(p.surface))
-            .border_b_1()
-            .border_color(rgb(p.line))
+            .bg(rgb(p.bar))
             .child(ico("terminal", 16., color))
             .child(label("Agent", 13., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(label(status, 12., color).min_w_0().truncate());
         if a.control == Waiting && a.output.ready {
             let prompt = connect_prompt(&t.c, &self.connections);
-            bar = bar.child(self.btn(cx, "复制连接提示词", false, move |a, _, c| {
-                c.write_to_clipboard(ClipboardItem::new_string(prompt.clone()));
-                a.note("已复制连接提示词，请粘贴到 AI Agent 对话中");
-            }));
+            bar = bar.child(self.btn(
+                cx,
+                "复制连接提示词",
+                ButtonKind::Secondary,
+                move |a, _, c| {
+                    c.write_to_clipboard(ClipboardItem::new_string(prompt.clone()));
+                    a.note("已复制连接提示词，请粘贴到 AI Agent 对话中");
+                },
+            ));
         }
         if a.transfer_busy() && a.control == Active {
-            bar =
-                bar.child(spacer())
-                    .child(self.btn(cx, "取消传输", false, move |app, _, _| {
-                        if let Some(agent) = app.tab(id).and_then(|t| t.agent.as_mut()) {
-                            agent.cancel_transfer();
-                        }
-                    }));
+            bar = bar.child(spacer()).child(self.btn(
+                cx,
+                "取消传输",
+                ButtonKind::Secondary,
+                move |app, _, _| {
+                    if let Some(agent) = app.tab(id).and_then(|t| t.agent.as_mut()) {
+                        agent.cancel_transfer();
+                    }
+                },
+            ));
         } else if matches!(a.control, Active | Paused) && !a.command.is_empty() {
             bar = bar.child(
                 label(a.command.clone(), 12., p.dim)
@@ -405,9 +418,12 @@ impl Rusth {
                 })
                 .child(button("接管", false, Manual))
                 .child(button("停止", false, Stopped)),
-            Stopped => bar.child(self.btn(cx, "关闭标签页", false, move |a, w, c| {
-                a.close(id, w, c)
-            })),
+            Stopped => bar.child(self.btn(
+                cx,
+                "关闭标签页",
+                ButtonKind::Secondary,
+                move |a, w, c| a.close(id, w, c),
+            )),
             Manual => bar,
             _ => bar.child(button("取消", false, Stopped)),
         }

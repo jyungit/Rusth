@@ -83,25 +83,33 @@ pub struct Prefs {
     pub width: f32,
     pub sidebar: bool,
     pub commands: bool,
+    pub library_list: bool,
+    pub simple_icons: bool,
+    pub host_icons: BTreeMap<String, usize>,
     pub follow: bool,
     pub parent_single_click: bool,
     pub undo: u8,
     pub history: Vec<Command>,
     pub favorites: BTreeMap<String, Vec<String>>,
 }
+pub const DEFAULT_FONT: u8 = 15;
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             mcp_enabled: false,
             mcp: McpSettings::default(),
-            theme: 2,
+            theme: 0,
             theme2: true,
             cursor: 0,
-            divider: 2,
-            font: 12,
+            divider: 1,
+            font: DEFAULT_FONT,
             width: 360.,
             sidebar: true,
             commands: false,
+            library_list: false,
+            simple_icons: false,
+            host_icons: BTreeMap::new(),
             follow: true,
             parent_single_click: false,
             undo: 3,
@@ -210,6 +218,31 @@ pub fn follow(cmd: &str, base: &str, home: &str, prev: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn appearance_settings_preserve_existing_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = Prefs::load(dir.path()).unwrap();
+        assert_eq!(
+            (fresh.theme, fresh.divider, fresh.font),
+            (0, 1, DEFAULT_FONT)
+        );
+        std::fs::write(
+            dir.path().join("gpui-settings.json"),
+            r#"{"theme2":true,"theme":2,"divider":2,"font":12,"sidebar":false}"#,
+        )
+        .unwrap();
+        let mut old = Prefs::load(dir.path()).unwrap();
+        assert_eq!((old.theme, old.divider, old.font), (2, 2, 12));
+        assert!(!old.library_list && !old.simple_icons && !old.sidebar);
+        old.library_list = true;
+        old.simple_icons = true;
+        old.divider = 3;
+        old.save(dir.path()).unwrap();
+        let loaded = Prefs::load(dir.path()).unwrap();
+        assert!(loaded.library_list && loaded.simple_icons && !loaded.sidebar);
+        assert_eq!((loaded.theme, loaded.divider, loaded.font), (2, 3, 12));
+    }
+
     #[test]
     fn old_profiles_default_to_standard_without_trust() {
         let mut old: Prefs = serde_json::from_str(r#"{"mcp_enabled":true}"#).unwrap();
