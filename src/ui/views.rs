@@ -13,7 +13,7 @@ fn latency_label(ms: Option<u64>, p: Palette) -> (String, u32) {
     }
 }
 
-fn wordmark(p: Palette) -> Stateful<Div> {
+pub(super) fn logo(size: f32, letter: u32, prompt: u32) -> Div {
     // The two strokes from assets/rusth.svg share a tight viewBox. GPUI tints each SVG separately.
     const R: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="90 94 324 324">
         <path d="M121 132H295A66 66 0 0 1 295 264H266L382 380" fill="none" stroke="black" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
@@ -22,20 +22,38 @@ fn wordmark(p: Palette) -> Stateful<Div> {
         <path d="M121 232 195 306 121 380" fill="none" stroke="black" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>"#;
     let stroke = |data: &[u8], color| svg().data(data).size_full().text_color(rgb(color));
-    row()
-        .id("wordmark")
-        .role(Role::Image)
-        .aria_label("Rusth")
+    div()
+        .relative()
+        .size(px(size))
         .flex_shrink_0()
-        .gap(px(1.))
-        .child(
-            div()
-                .relative()
-                .size(px(15.))
-                .child(stroke(R, p.text))
-                .child(stroke(PROMPT, p.logo_prompt).absolute().inset_0()),
-        )
-        .child(label("usth", 19., p.text).font_weight(FontWeight::BOLD))
+        .child(stroke(R, letter))
+        .child(stroke(PROMPT, prompt).absolute().inset_0())
+}
+
+fn wordmark(p: Palette, cx: &Context<Rusth>) -> Stateful<Div> {
+    action(cx, "关于 Rusth", |a, w, c| {
+        let previous = w.focused(c);
+        a.show(
+            Modal::About {
+                previous,
+                copied: false,
+            },
+            w,
+            c,
+        );
+    })
+    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+    .aria_label("关于 Rusth")
+    .flex_shrink_0()
+    .px(px(7.))
+    .ml(px(-7.))
+    .mr(px(5.))
+    .rounded(px(7.))
+    .hover(move |s| s.bg(rgb(p.hover)))
+    .tooltip(move |_, c| c.new(|_| Hint("关于 Rusth".into(), p)).into())
+    .gap(px(1.))
+    .child(logo(15., p.text, p.logo_prompt))
+    .child(label("usth", 19., p.text).font_weight(FontWeight::BOLD))
 }
 
 impl Rusth {
@@ -231,7 +249,7 @@ impl Rusth {
             .pr(px(3.))
             .gap(w.pixel_snap(px(4.)))
             .bg(rgb(p.bar))
-            .child(wordmark(p).mr(px(12.)))
+            .child(wordmark(p, cx).h(button_height))
             .child(
                 row()
                     .min_w_0()

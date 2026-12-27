@@ -27,6 +27,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://rusth.cc"
 publish = false
 description = "A native Windows SSH terminal and SFTP client built with Rust and GPUI"
 readme = "README.md"

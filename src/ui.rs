@@ -204,6 +204,10 @@ enum LoginTarget {
 }
 #[derive(Clone)]
 enum Modal {
+    About {
+        previous: Option<FocusHandle>,
+        copied: bool,
+    },
     McpSettings(Box<prefs::McpSettings>),
     FileAccess(Box<mcp_settings::Consent>),
     Access(Box<mcp::Access>),
@@ -467,6 +471,7 @@ impl Rusth {
     }
 }
 
+mod about;
 mod actions;
 mod agent_control;
 mod controls;

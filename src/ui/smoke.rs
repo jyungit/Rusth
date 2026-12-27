@@ -222,6 +222,51 @@ fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
     });
 }
 
+fn check_about(
+    view: &Entity<Rusth>,
+    w: &mut Window,
+    c: &mut App,
+    root: &std::path::Path,
+    name: &str,
+) {
+    let reduced = c.reduce_motion();
+    c.set_reduce_motion(true);
+    let focus = w.focused(c);
+    let active = view.read(c).active;
+    press(w, c, "关于 Rusth");
+    assert!(matches!(
+        view.read(c).modal,
+        Some(Modal::About { copied: false, .. })
+    ));
+    for label in ["复制版本号", "rusth.cc", "GitHub", "MIT 许可证", "关闭弹窗"] {
+        let bounds = control(label);
+        assert!(bounds.left() > px(0.) && bounds.right() < w.viewport_size().width);
+        assert!(bounds.top() > px(0.) && bounds.bottom() < w.viewport_size().height);
+    }
+    assert_eq!(
+        CONTROLS.with_borrow(|v| v.contains_key("发布说明")),
+        !env!("RUSTH_RELEASE_DATE").is_empty()
+    );
+    w.simulate_mouse_move(point(px(118.), px(88.)), c);
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join(format!("{name}.png")))
+        .unwrap();
+    match name {
+        "about" => press(w, c, "关闭弹窗"),
+        "about-light" => click(w, c, 100., 100., MouseButton::Left, 1),
+        _ => {
+            w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+        }
+    }
+    w.draw(c).clear(c);
+    assert!(view.read(c).modal.is_none());
+    assert_eq!(view.read(c).active, active);
+    assert_eq!(w.focused(c), focus);
+    c.set_reduce_motion(reduced);
+}
+
 fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
     let badge = control("ssh-latency");
     let term = &view.read(c).current().unwrap().term;
@@ -1069,6 +1114,7 @@ impl Rusth {
                     }
                     eprintln!("step {step}");
                     if step == 11 {
+                        check_about(&weak.upgrade().unwrap(), w, c, &path, "about");
                         check_latency(&weak.upgrade().unwrap(), w, c, &path);
                         check_activity(&weak.upgrade().unwrap(), w, c, &path);
                     }
@@ -1077,6 +1123,7 @@ impl Rusth {
                         // interactions happen in one frame.
                         let reduced = c.reduce_motion();
                         c.set_reduce_motion(true);
+                        check_about(&weak.upgrade().unwrap(), w, c, &path, "about-library");
                         check_library(&weak.upgrade().unwrap(), w, c, &path);
                         check_host_agent(&weak.upgrade().unwrap(), w, c, &path);
                         c.set_reduce_motion(reduced);
@@ -1349,6 +1396,7 @@ impl Rusth {
                     match step {
                         11 => {
                             w.render_to_image().unwrap().save(path.join("light-session.png")).unwrap();
+                            check_about(&weak.upgrade().unwrap(), w, c, &path, "about-light");
                             press(w, c, "设置");
                             w.draw(c).clear(c);
                         }

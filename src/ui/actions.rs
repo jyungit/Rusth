@@ -210,13 +210,16 @@ impl Rusth {
         cx.notify()
     }
     pub(super) fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let files = matches!(self.modal, Some(Modal::Name(..) | Modal::Properties(..)));
-        self.modal = None;
+        let previous = match self.modal.take() {
+            Some(Modal::About { previous, .. }) => previous,
+            Some(Modal::Name(..) | Modal::Properties(..)) => Some(self.file_focus.clone()),
+            _ => None,
+        };
         self.popup = None;
         self.fields.clear();
         self.form_error.clear();
         self.saving = false;
-        w.focus(if files { &self.file_focus } else { &self.focus }, cx);
+        w.focus(previous.as_ref().unwrap_or(&self.focus), cx);
         cx.notify()
     }
     pub(super) fn cancel_modal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -341,7 +344,7 @@ impl Rusth {
                 }
                 return;
             }
-            Modal::AgentGuide { .. } => (),
+            Modal::About { .. } | Modal::AgentGuide { .. } => (),
             Modal::Password(c, target) => {
                 if first.is_empty() && c.auth_method == AuthMethod::Password {
                     self.error("请输入密码");

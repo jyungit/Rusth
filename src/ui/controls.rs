@@ -331,6 +331,7 @@ impl Rusth {
         let mut awaiting_target = false;
         let mut form = false;
         let title = match m {
+            Modal::About { copied, .. } => return self.about(*copied, w, cx),
             Modal::Form(id) => {
                 form = true;
                 ok = "保存";
