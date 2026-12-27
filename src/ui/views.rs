@@ -131,7 +131,7 @@ impl Rusth {
             w.focus(&self.focus, cx)
         }
     }
-    fn title(&self, badge_in_bar: bool, w: &Window, cx: &Context<Self>) -> Div {
+    fn title(&self, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         // Snap both insets alike, even when a control spans an odd number of device pixels.
         let content_height = w.pixel_snap(px(TITLE_BAR_HEIGHT));
@@ -196,11 +196,8 @@ impl Rusth {
             .track_scroll(&self.tab_scroll)
             .min_w_0()
             .max_w(
-                (w.viewport_size().width
-                    - px(486.)
-                    - px(if badge_in_bar { 104. } else { 0. })
-                    - px(if task.is_some() { 174. } else { 0. }))
-                .max(px(120.)),
+                (w.viewport_size().width - px(486.) - px(if task.is_some() { 174. } else { 0. }))
+                    .max(px(120.)),
             )
             .overflow_x_scroll();
         for (index, s) in self.sessions.iter().enumerate() {
@@ -288,9 +285,6 @@ impl Rusth {
                         .hover(move |v| v.bg(rgb(p.hover)))
                         .child(label(text, 12., color).truncate()),
                 )
-            })
-            .when_some(self.current().filter(|_| badge_in_bar), |bar, t| {
-                bar.child(self.connection_badge(t, cx).mr(px(6.)))
             })
             .when_some(self.current().filter(|t| t.agent.is_none()), |bar, t| {
                 let (hint, icon) = match (self.prefs.sidebar, t.term.alt()) {
@@ -621,11 +615,8 @@ impl Render for Rusth {
         if cx.try_global() != Some(&p.input) {
             cx.set_global(p.input);
         }
-        let badge_in_bar = self
-            .current()
-            .is_some_and(|t| t.term.online && !t.term.has_badge_space());
         let main = if let Some(t) = self.current() {
-            let workspace = self.workspace(t, !badge_in_bar, w, cx);
+            let workspace = self.workspace(t, w, cx);
             if let Some(agent) = &t.agent {
                 col()
                     .size_full()
@@ -652,7 +643,7 @@ impl Render for Rusth {
             .on_mouse_move(cx.listener(Self::moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
-            .child(self.title(badge_in_bar, w, cx))
+            .child(self.title(w, cx))
             .child(
                 div()
                     .relative()

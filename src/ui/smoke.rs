@@ -404,16 +404,27 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         }
         assert!(view.read(c).popup.is_none(), "cannot close via {close}");
     }
-    // Avoid overwriting any terminal output. The same controls and grid remain available.
-    for (bytes, title) in [("\x1b[?1049h", true), ("\x1b[?1049l", false)] {
+    // When the terminal needs the space, the badge must disappear entirely.
+    for (bytes, visible) in [
+        ("\x1b7\x1b[1;999H", false),
+        ("\x1b8", true),
+        ("\x1b[?1049h", false),
+        ("\x1b[?1049l", true),
+    ] {
         view.update(c, |a, c| {
             let t = a.sessions.iter_mut().find(|s| s.id == a.active).unwrap();
             t.term.write(bytes.as_bytes(), &a.prefs, a.p);
             c.notify();
         });
         w.draw(c).clear(c);
-        let moved = control("ssh-latency").top() < px(views::TITLE_BAR_HEIGHT);
-        assert_eq!(moved, title);
+        let bounds = CONTROLS.with_borrow(|targets| targets.get("ssh-latency").copied());
+        assert_eq!(bounds.is_some(), visible, "after {bytes:?}");
+        if let Some(bounds) = bounds {
+            assert_eq!(
+                bounds.top(),
+                view.read(c).current().unwrap().term.rect.top()
+            );
+        }
     }
 
     for online in [false, true] {

@@ -177,19 +177,15 @@ impl Rusth {
             .sidebar_width()
             .min(f32::from(w.viewport_size().width) * 0.56)
     }
-    pub(super) fn workspace(
-        &self,
-        t: &Session,
-        show_badge: bool,
-        w: &Window,
-        cx: &Context<Self>,
-    ) -> Div {
+    pub(super) fn workspace(&self, t: &Session, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         let id = t.id;
         let width = f32::from(w.viewport_size().width);
         let sw = self.sidebar_width(w);
         let narrow = width - sw < 412.;
         let side = self.prefs.sidebar && t.agent.is_none();
+        let badge_allowed = t.term.online && !(side && narrow);
+        let show_badge = badge_allowed && t.term.has_badge_space();
         let view = cx.entity();
         let show_minimap = t.term.markers.len() > 2 && !t.term.alt();
         let margin = px(20.);
@@ -261,7 +257,7 @@ impl Rusth {
                         if let Some(t) = a.sessions.iter_mut().find(|t| t.id == id) {
                             let resized = bounds != t.term.rect;
                             t.term.paint(bounds, &a.prefs, a.p, focused, w, c);
-                            if resized || (t.term.online && show_badge != t.term.has_badge_space())
+                            if resized || (badge_allowed && show_badge != t.term.has_badge_space())
                             {
                                 c.notify();
                             }
@@ -412,7 +408,7 @@ impl Rusth {
             }
             host = host.child(ticks)
         }
-        if show_badge && t.term.online {
+        if show_badge {
             host = host.child(
                 self.connection_badge(t, cx)
                     .absolute()
