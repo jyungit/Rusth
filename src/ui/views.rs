@@ -13,6 +13,15 @@ fn latency_label(ms: Option<u64>, p: Palette) -> (String, u32) {
     }
 }
 
+fn signal_strength(ms: Option<u64>) -> usize {
+    match ms {
+        None => 1,
+        Some(0..=99) => 3,
+        Some(100..=200) => 2,
+        Some(_) => 1,
+    }
+}
+
 pub(super) fn logo(size: f32, letter: Rgba, prompt: Rgba) -> Div {
     // The two strokes from assets/rusth.svg share a tight viewBox. GPUI tints each SVG separately.
     const R: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="90 94 324 324">
@@ -339,7 +348,7 @@ impl Rusth {
         {
             ("已停止", p.dim, None)
         } else if t.term.online {
-            let ms = self.get(t.ssh_id()).and_then(|s| s.latency_ms);
+            let ms = self.connection_latency(t);
             let (text, color) = latency_label(ms, p);
             ("已连接", color, Some(text))
         } else if t.failed.is_some() {
@@ -350,27 +359,50 @@ impl Rusth {
             ("连接中", p.info, None)
         }
     }
+
+    fn connection_latency(&self, t: &Session) -> Option<u64> {
+        t.term
+            .online
+            .then(|| self.get(t.ssh_id()).and_then(|s| s.latency_ms))
+            .flatten()
+    }
+
     pub(super) fn connection_badge(&self, t: &Session, cx: &Context<Self>) -> Div {
         let p = self.p;
         let (state, color, latency) = self.connection_state(t);
         let value = latency.as_deref().unwrap_or(state);
+        let strength = signal_strength(self.connection_latency(t));
+        let heights = [3., 6., 9.];
+        // Center the 9 px bars with 1 px below them so their base sits 4 px below center.
+        let mut signal = row().items_end().gap(px(1.5)).mb(px(1.));
+        for (index, height) in heights.into_iter().enumerate() {
+            let bar = div()
+                .w(px(2.5))
+                .h(px(height))
+                .rounded(px(0.75))
+                .when(index < strength, |bar| bar.bg(rgb(color)))
+                .when(index >= strength, |bar| {
+                    bar.bg(Hsla::from(rgb(p.quiet)).opacity(0.3))
+                });
+            signal = signal.child(bar);
+        }
         self.popup_button(cx, "ssh-latency", Popup::Connection, |button| {
             button
                 .aria_label(format!("连接详情 · {value}"))
-                .h(px(22.))
-                .min_w(px(61.))
+                .h(px(24.))
+                .min_w(px(0.))
                 .max_w(px(94.))
                 .justify_center()
+                .items_center()
                 .gap(px(6.))
-                .px(px(8.))
+                .px(px(5.))
                 .rounded(px(5.))
-                .bg(rgb(p.latency))
-                .hover(move |s| s.bg(rgb(p.hover)))
-                .child(dot(color).size(px(5.)))
+                .hover(move |s| s.bg(Hsla::from(rgb(p.hover)).opacity(0.35)))
+                .child(signal)
                 .child(
                     label(value.to_owned(), 12., p.quiet)
                         .truncate()
-                        .when(latency.is_some(), |v| v.font_family("Consolas")),
+                        .font_family("Consolas"),
                 )
         })
     }
@@ -589,7 +621,9 @@ impl Render for Rusth {
         if cx.try_global() != Some(&p.input) {
             cx.set_global(p.input);
         }
-        let badge_in_bar = self.current().is_some_and(|t| !t.term.has_badge_space());
+        let badge_in_bar = self
+            .current()
+            .is_some_and(|t| t.term.online && !t.term.has_badge_space());
         let main = if let Some(t) = self.current() {
             let workspace = self.workspace(t, !badge_in_bar, w, cx);
             if let Some(agent) = &t.agent {
@@ -793,7 +827,7 @@ impl EntityInputHandler for Rusth {
 
 #[cfg(test)]
 mod tests {
-    use super::{latency_label, theme};
+    use super::{latency_label, signal_strength, theme};
 
     #[test]
     fn latency_label_handles_thresholds_and_missing_samples() {
@@ -808,5 +842,15 @@ mod tests {
         ] {
             assert_eq!(latency_label(ms, p), (text.to_owned(), color));
         }
+    }
+
+    #[test]
+    fn signal_strength_uses_three_latency_bands() {
+        assert_eq!(signal_strength(None), 1);
+        assert_eq!(signal_strength(Some(0)), 3);
+        assert_eq!(signal_strength(Some(99)), 3);
+        assert_eq!(signal_strength(Some(100)), 2);
+        assert_eq!(signal_strength(Some(200)), 2);
+        assert_eq!(signal_strength(Some(201)), 1);
     }
 }

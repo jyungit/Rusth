@@ -415,6 +415,18 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         let moved = control("ssh-latency").top() < px(views::TITLE_BAR_HEIGHT);
         assert_eq!(moved, title);
     }
+
+    for online in [false, true] {
+        view.update(c, |a, c| {
+            a.tab(a.active).unwrap().term.online = online;
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        assert_eq!(
+            CONTROLS.with_borrow(|targets| targets.contains_key("ssh-latency")),
+            online
+        );
+    }
 }
 
 // Extra hosts exist only in the view. The fixture never writes their credentials,

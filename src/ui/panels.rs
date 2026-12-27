@@ -261,7 +261,8 @@ impl Rusth {
                         if let Some(t) = a.sessions.iter_mut().find(|t| t.id == id) {
                             let resized = bounds != t.term.rect;
                             t.term.paint(bounds, &a.prefs, a.p, focused, w, c);
-                            if resized || show_badge != t.term.has_badge_space() {
+                            if resized || (t.term.online && show_badge != t.term.has_badge_space())
+                            {
                                 c.notify();
                             }
                         }
@@ -411,7 +412,7 @@ impl Rusth {
             }
             host = host.child(ticks)
         }
-        if show_badge {
+        if show_badge && t.term.online {
             host = host.child(
                 self.connection_badge(t, cx)
                     .absolute()

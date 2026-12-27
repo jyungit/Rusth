@@ -999,12 +999,7 @@ impl Rusth {
                         .px(px(8.))
                         .py(px(5.))
                         .child(label("外观", 12., p.quiet))
-                        .child(spacer())
-                        .child(label(
-                            concat!("Rusth v", env!("CARGO_PKG_VERSION")),
-                            12.,
-                            p.quiet,
-                        )),
+                        .child(spacer()),
                 );
                 // Keep persisted divider IDs compatible with older profiles.
                 const GAPS: [(&str, usize); 4] =
