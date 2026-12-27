@@ -33,14 +33,7 @@ pub(super) fn logo(size: f32, letter: u32, prompt: u32) -> Div {
 fn wordmark(p: Palette, cx: &Context<Rusth>) -> Stateful<Div> {
     action(cx, "关于 Rusth", |a, w, c| {
         let previous = w.focused(c);
-        a.show(
-            Modal::About {
-                previous,
-                copied: false,
-            },
-            w,
-            c,
-        );
+        a.show(Modal::About { previous }, w, c);
     })
     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
     .aria_label("关于 Rusth")

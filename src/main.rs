@@ -10,6 +10,7 @@ mod prefs;
 mod service;
 mod terminal;
 mod ui;
+mod update;
 mod virtual_drag;
 use gpui::{prelude::*, *};
 use service::AppState;

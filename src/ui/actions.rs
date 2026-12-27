@@ -211,7 +211,7 @@ impl Rusth {
     }
     pub(super) fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let previous = match self.modal.take() {
-            Some(Modal::About { previous, .. }) => previous,
+            Some(Modal::About { previous }) => previous,
             Some(Modal::Name(..) | Modal::Properties(..)) => Some(self.file_focus.clone()),
             _ => None,
         };

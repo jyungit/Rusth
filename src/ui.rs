@@ -206,7 +206,6 @@ enum LoginTarget {
 enum Modal {
     About {
         previous: Option<FocusHandle>,
-        copied: bool,
     },
     McpSettings(Box<prefs::McpSettings>),
     FileAccess(Box<mcp_settings::Consent>),
@@ -265,6 +264,7 @@ pub struct Rusth {
     active: Id,
     serial: Id,
     modal: Option<Modal>,
+    update_status: crate::update::Status,
     popup: Option<(Popup, MenuAnchor)>,
     fields: Vec<Field>,
     query: Field,
@@ -410,6 +410,7 @@ impl Rusth {
             active: 0,
             serial: 0,
             modal: None,
+            update_status: Default::default(),
             popup: None,
             fields: vec![],
             query: Self::field(cx, "", "搜索名称、主机或用户名", false),

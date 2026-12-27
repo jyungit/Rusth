@@ -47,6 +47,7 @@ dirs = "7"
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+semver = "1"
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
@@ -54,7 +55,9 @@ uuid = { version = "1", features = ["v4"] }
 rfd = {version = "0.18", default-features = false}
 unicode-segmentation = "1"
 windows-core = "0.62"
+windows-registry = "0.6"
 windows = { version = "0.62", features = [
+    "Web_Http_Filters", "Web_Http_Headers", "Storage_Streams",
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem",
     "Win32_System_Com", "Win32_System_Com_Urlmon", "Win32_System_DataExchange",
     "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Threading",

@@ -5339,6 +5339,7 @@ dependencies = [
  "ring",
  "russh-sftp",
  "rusth-core",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5348,6 +5349,7 @@ dependencies = [
  "uuid",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-registry",
 ]
 
 [[package]]

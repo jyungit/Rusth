@@ -234,11 +234,14 @@ fn check_about(
     let focus = w.focused(c);
     let active = view.read(c).active;
     press(w, c, "关于 Rusth");
-    assert!(matches!(
-        view.read(c).modal,
-        Some(Modal::About { copied: false, .. })
-    ));
-    for label in ["复制版本号", "rusth.cc", "GitHub", "MIT 许可证", "关闭弹窗"] {
+    assert!(matches!(view.read(c).modal, Some(Modal::About { .. })));
+    for label in [
+        "about-version",
+        "rusth.cc",
+        "GitHub",
+        "MIT 许可证",
+        "关闭弹窗",
+    ] {
         let bounds = control(label);
         assert!(bounds.left() > px(0.) && bounds.right() < w.viewport_size().width);
         assert!(bounds.top() > px(0.) && bounds.bottom() < w.viewport_size().height);
@@ -253,6 +256,9 @@ fn check_about(
         .unwrap()
         .save(root.join(format!("{name}.png")))
         .unwrap();
+    if name != "about-library" {
+        check_update_states(view, w, c, root, name);
+    }
     match name {
         "about" => press(w, c, "关闭弹窗"),
         "about-light" => click(w, c, 100., 100., MouseButton::Left, 1),
@@ -265,6 +271,67 @@ fn check_about(
     assert_eq!(view.read(c).active, active);
     assert_eq!(w.focused(c), focus);
     c.set_reduce_motion(reduced);
+}
+
+// Exercise the real dialog without contacting GitHub or launching a browser in CI.
+fn check_update_states(
+    view: &Entity<Rusth>,
+    w: &mut Window,
+    c: &mut App,
+    root: &std::path::Path,
+    name: &str,
+) {
+    use crate::update::{Package, Status};
+    let version = control("about-version");
+    let available = |package| Status::Available(semver::Version::new(0, 3, 13), package);
+    for (state, suffix, target) in [
+        (Status::Checking, "checking", None),
+        (Status::Current, "current", None),
+        (
+            Status::Failed("连接 GitHub 超时"),
+            "failed",
+            Some("查看发布页"),
+        ),
+        (available(Package::Unknown), "unknown", Some("选择下载包")),
+        (
+            available(Package::Portable),
+            "portable",
+            Some("下载免安装版"),
+        ),
+        (
+            available(Package::Installer),
+            "installer",
+            Some("下载安装包"),
+        ),
+    ] {
+        view.update(c, |a, c| {
+            a.update_status = state;
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        assert_eq!(
+            CONTROLS.with_borrow(|v| v.contains_key("about-version")),
+            target.is_some()
+        );
+        if let Some(label) = target {
+            assert_eq!(control("about-version").right(), version.right());
+            let bounds = control(label);
+            assert!(bounds.bottom() < w.viewport_size().height);
+            assert!(bounds.right() < w.viewport_size().width);
+        }
+        w.render_to_image()
+            .unwrap()
+            .save(root.join(format!("{name}-{suffix}.png")))
+            .unwrap();
+    }
+    press(w, c, "关闭弹窗");
+    press(w, c, "关于 Rusth");
+    assert!(control("查看更新内容").right() < control("下载安装包").left());
+    view.update(c, |a, c| {
+        a.update_status = Status::Idle;
+        c.notify();
+    });
+    w.draw(c).clear(c);
 }
 
 fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
