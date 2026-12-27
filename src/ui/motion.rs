@@ -1,4 +1,4 @@
-//! Motion for the 3 px rail. Each session and each transfer has its own time origin.
+//! Keep connection feedback on the tab and file activity beside the task controls.
 use super::*;
 use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
 
@@ -45,165 +45,161 @@ impl Flow {
             p.accent
         }
     }
-    fn band(self, seconds: f32, reduced: bool) -> Band {
-        let up = self == Self::Upload;
-        let length = if self == Self::Delete { 0.30 } else { 0.24 };
-        let phase = (seconds / 1.4).fract();
-        let travel = phase * (1. + length);
-        if reduced {
-            return Band {
-                top: 0.40,
-                length: 0.20,
-                peak: 0.5,
-            };
-        }
-        // Reflect the complete profile. The short leading edge always precedes the tail.
-        Band {
-            top: if up { 1. - travel } else { travel - length },
-            length,
-            peak: if up { 0.16 } else { 0.84 },
+    pub(super) fn icon(self) -> &'static str {
+        match self {
+            Self::Upload => "upload",
+            Self::Download => "download",
+            Self::Delete => "trash-2",
         }
     }
 }
 
-struct Band {
-    top: f32,
-    length: f32,
-    peak: f32,
+// Repeating GPUI animations render phase zero (fully visible) with reduced motion.
+fn breathe(phase: f32) -> f32 {
+    0.7 + 0.3 * (std::f32::consts::TAU * phase).cos()
 }
-impl Band {
-    fn draw(self, color: u32) -> Div {
-        let bright = Hsla::from(rgb(color));
-        let clear = bright.opacity(0.);
-        let segment = |start, end, from, to| {
-            div()
-                .absolute()
-                .top(relative(start))
-                .bottom(relative(1. - end))
-                .w_full()
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(from, 0.),
-                    linear_color_stop(to, 1.),
-                ))
-        };
-        div()
-            .absolute()
-            .top(relative(self.top))
-            .h(relative(self.length))
-            .w_full()
-            .child(segment(0., self.peak, clear, bright))
-            .child(segment(self.peak, 1., bright, clear))
+
+fn pulse() -> Animation {
+    Animation::new(Duration::from_millis(1800))
+        .repeat_synced()
+        .with_max_fps(24.)
+}
+
+pub(super) fn status_dot(t: &Session, active: bool, p: Palette) -> AnyElement {
+    let (color, connecting) = if t.failed.is_some() {
+        (p.bad, false)
+    } else if t
+        .agent
+        .as_ref()
+        .is_some_and(|a| a.control == crate::agent::Control::Stopped)
+    {
+        (p.dim, false)
+    } else if t.term.online {
+        let running = t
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.locked() && a.output.running);
+        (if running { p.info } else { p.accent }, false)
+    } else {
+        (if t.reconnecting { p.warn } else { p.info }, true)
+    };
+    let dot = controls::dot(color).size(px(6.));
+    #[cfg(feature = "smoke")]
+    let dot = dot.child(super::smoke::track_control(format!("tab-dot-{}", t.id)));
+    if connecting {
+        dot.with_animation(("connecting", t.id), pulse(), |dot, phase| {
+            dot.opacity(breathe(phase))
+        })
+        .into_any_element()
+    } else {
+        dot.when(!active && t.term.online, |d| d.opacity(0.62))
+            .into_any_element()
     }
 }
 
-pub(super) fn spine(t: &Session, p: Palette, w: &Window, cx: &App) -> Div {
-    let mut rail = div()
-        .absolute()
-        .left_0()
-        .top_0()
-        .bottom_0()
-        .w(px(3.))
-        .overflow_hidden()
-        .bg(rgb(p.term));
-    if t.failed.is_some() {
-        // The dashed offline state remains identifiable without relying on color.
-        return rail.child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, w, _| {
-                    w.paint_quad(fill(bounds, Hsla::from(rgb(p.bad)).opacity(0.4)));
-                    let mut y = bounds.top();
-                    while y < bounds.bottom() {
-                        let height = px(5.).min(bounds.bottom() - y);
-                        let dash =
-                            Bounds::new(point(bounds.left(), y), size(bounds.size.width, height));
-                        w.paint_quad(fill(dash, Hsla::from(rgb(p.bad)).opacity(0.34)));
-                        y += px(10.);
-                    }
-                },
-            )
-            .size_full(),
-        );
+pub(super) fn task_icon(flow: Flow, busy: bool, p: Palette) -> AnyElement {
+    let icon = controls::ico(flow.icon(), 15., flow.color(p));
+    if busy {
+        icon.with_animation("task-busy", pulse(), |v, phase| v.opacity(breathe(phase)))
+            .into_any_element()
+    } else {
+        icon.into_any_element()
     }
-    let reduced = cx.reduce_motion();
-    let elapsed = t.since.elapsed().as_secs_f32();
-    let request = || {
-        if !reduced && w.is_visible() {
+}
+
+fn track(color: u32) -> Div {
+    let bar = div()
+        .relative()
+        .w_full()
+        .h(px(3.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(Hsla::from(rgb(color)).opacity(0.16));
+    #[cfg(feature = "smoke")]
+    let bar = bar.child(super::smoke::track_control("task-track".into()));
+    bar
+}
+
+fn fill_bar(color: u32) -> Div {
+    div().h_full().rounded_full().bg(rgb(color))
+}
+
+pub(super) fn transfer_progress(id: Id, percent: u64, color: u32) -> Div {
+    let target = percent.min(100) as f32 / 100.;
+    // Critical damping avoids overshoot. GPUI snaps straight to the target
+    // when motion is reduced or a session's sidebar is first shown.
+    track(color).child(fill_bar(color).with_spring(
+        ("task-progress", id),
+        SpringAnimation::new(SpringConfig::new(1600., 80., 1.)).to(target),
+        move |bar, fraction| bar.w(relative(fraction.clamp(0., target))),
+    ))
+}
+
+impl PendingDelete {
+    // Keep the original undo window even if the user changes settings mid-task.
+    fn countdown(&self, now: Instant, reduced: bool) -> (u64, f32) {
+        let left = self.deadline.saturating_duration_since(now).as_secs_f32();
+        let seconds = left.ceil();
+        let remaining = if reduced { seconds } else { left };
+        (
+            seconds as u64,
+            (remaining / self.delay.as_secs_f32()).min(1.),
+        )
+    }
+
+    pub(super) fn caption(&self, now: Instant) -> String {
+        match self.countdown(now, true).0 {
+            0 => "即将删除".into(),
+            seconds => format!("{seconds} 秒后删除"),
+        }
+    }
+
+    pub(super) fn indicator(&self, now: Instant, w: &Window, cx: &App, p: Palette) -> Div {
+        let reduced = cx.reduce_motion();
+        let (seconds, fraction) = self.countdown(now, reduced);
+        if !reduced && seconds > 0 && w.is_visible() {
             w.request_animation_frame();
         }
-    };
-    if !t.term.online {
-        request();
-        let color = if t.reconnecting { p.warn } else { p.info };
-        let phase = (elapsed / 1.5).fract();
-        let top = if reduced {
-            0.37
-        } else {
-            0.37 - 0.63 * (phase * std::f32::consts::PI).cos()
-        };
-        rail = rail.child(
-            Band {
-                top,
-                length: 0.26,
-                peak: 0.5,
-            }
-            .draw(color),
-        );
-        for i in 0..4 {
-            rail = rail.child(
-                div()
-                    .absolute()
-                    .top(relative(0.16 + i as f32 * 0.22))
-                    .h(px(2.))
-                    .w_full()
-                    .bg(rgb(color))
-                    .opacity(if i < t.stage { 0.95 } else { 0.18 }),
-            );
-        }
-    } else if let Some((flow, start)) = t.job.as_ref().and_then(|job| job.flow) {
-        request();
-        rail = rail.child(
-            flow.band(start.elapsed().as_secs_f32(), reduced)
-                .draw(flow.color(p)),
-        );
-    } else if elapsed < 1.6 && !reduced {
-        request();
-        let alpha = (elapsed / 0.3).min(1.).min((1.6 - elapsed) / 0.6);
-        rail = rail
-            .bg(rgb(p.accent))
-            .opacity(alpha * alpha * (3. - 2. * alpha));
+        track(p.warn).child(fill_bar(p.warn).w(relative(fraction)))
     }
-    rail
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Flow, Job};
+    use super::{breathe, Duration, Flow, Instant, Job, PendingDelete};
+
     #[test]
-    fn upload_mirrors_the_entire_download_band() {
-        let mut last = 2.;
-        for i in 0..140 {
-            let t = i as f32 * 0.01;
-            let up = Flow::Upload.band(t, false);
-            let down = Flow::Download.band(t, false);
-            assert!(up.top < last);
-            last = up.top;
-            assert!(up.peak < 0.5 && down.peak > 0.5);
-            assert!(
-                (up.top + up.length * up.peak + down.top + down.length * down.peak - 1.).abs()
-                    < 1e-5
-            );
-        }
+    fn tab_pulse_is_visible_at_rest_and_continuous() {
+        assert_eq!(breathe(0.), 1.);
+        assert!((breathe(0.5) - 0.4).abs() < 0.001);
+        assert_eq!(breathe(1.), breathe(0.));
     }
+
     #[test]
-    fn transfer_starts_at_edge_and_reduced_motion_stays_still() {
-        for flow in [Flow::Upload, Flow::Download, Flow::Delete] {
-            let b = flow.band(0., false);
-            assert!(b.top >= 1. || b.top + b.length <= 0.);
-            assert_eq!(flow.band(0., true).top, flow.band(0.6, true).top);
-        }
+    fn undo_counts_down_from_its_original_deadline() {
+        let start = Instant::now();
+        let delay = Duration::from_secs(4);
+        let pending = PendingDelete {
+            job: Job::Delete(vec!["x".into()], 1),
+            name: "x".into(),
+            deadline: start + delay,
+            delay,
+        };
+        let midway = start + Duration::from_millis(1500);
+        assert_eq!(pending.countdown(start, false), (4, 1.));
+        assert_eq!(pending.countdown(midway, false), (3, 0.625));
+        assert_eq!(pending.countdown(midway, true), (3, 0.75));
+        assert_eq!(pending.countdown(start + delay + delay, false), (0, 0.));
+    }
+
+    #[test]
+    fn task_icons_distinguish_transfer_direction_and_deletion() {
         assert_eq!(Flow::for_job(&Job::Return("x".into())), Some(Flow::Upload));
+        assert_eq!(
+            Flow::for_job(&Job::Open("x".into(), false)),
+            Some(Flow::Download)
+        );
+        assert_eq!(Flow::for_job(&Job::Delete(vec![], 1)), Some(Flow::Delete));
         assert_eq!(Flow::for_job(&Job::Rename("x".into(), "y".into())), None);
         assert_eq!(Flow::for_job(&Job::Chmod("x".into(), 0, 0)), None);
     }

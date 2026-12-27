@@ -424,7 +424,7 @@ impl Rusth {
             Modal::Confirm(id, job, _) => {
                 if let Job::Delete(ref paths, _) = job {
                     if self.prefs.undo > 0 {
-                        let expiry = Instant::now() + Duration::from_secs(self.prefs.undo.into());
+                        let delay = Duration::from_secs(self.prefs.undo.into());
                         let name = if paths.len() == 1 {
                             paths[0].clone()
                         } else {
@@ -435,7 +435,12 @@ impl Rusth {
                                 self.error("请等待当前操作完成");
                                 return;
                             }
-                            t.pending = Some((job, expiry, name))
+                            t.pending = Some(PendingDelete {
+                                job,
+                                name,
+                                deadline: Instant::now() + delay,
+                                delay,
+                            })
                         }
                         self.dismiss(w, cx);
                         return;
@@ -542,17 +547,9 @@ impl Rusth {
             self.error("请先完成或撤销当前操作");
             return false;
         }
-        let flag = sftp::new_cancel_flag();
-        let flow = motion::Flow::for_job(&op);
-        t.job = Some(RunningJob {
-            started: chrono::Local::now(),
-            op: op.clone(),
-            cancel: flag.clone(),
-            cancellable: op.cancellable(),
-            status: op.initial_status(),
-            percent: None,
-            flow: flow.map(|f| (f, Instant::now())),
-        });
+        let job = RunningJob::new(op.clone());
+        let flag = job.cancel.clone();
+        t.job = Some(job);
         let st = self.state.clone();
         let tx = self.tx.clone();
         self.state.run(async move {
@@ -914,7 +911,7 @@ impl Rusth {
                     t.term.writer = Some(input);
                     t.term.online = true;
                     t.term.resized();
-                    t.since = Instant::now();
+                    t.reconnecting = false;
                     if t.agent.is_some() {
                         return;
                     }
@@ -1010,7 +1007,7 @@ impl Rusth {
             Msg::Progress(id, status, percent) => {
                 if let Some(job) = self.tab(id).and_then(|t| t.job.as_mut()) {
                     if matches!(job.op, Job::Drag(..)) && job.flow.is_none() {
-                        job.flow = Some((motion::Flow::Download, Instant::now()));
+                        job.flow = Some(motion::Flow::Download);
                     }
                     job.status = status;
                     job.percent = percent
@@ -1156,9 +1153,9 @@ impl Rusth {
                     }
                     if t.pending
                         .as_ref()
-                        .is_some_and(|(_, deadline, _)| Instant::now() >= *deadline)
+                        .is_some_and(|d| Instant::now() >= d.deadline)
                     {
-                        due.push((t.id, t.pending.take().unwrap().0))
+                        due.push((t.id, t.pending.take().unwrap().job))
                     }
                 }
                 for (id, j) in due {

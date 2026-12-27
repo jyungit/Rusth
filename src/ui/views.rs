@@ -108,10 +108,22 @@ impl Rusth {
             .current()
             .filter(|_| !self.prefs.sidebar)
             .and_then(|t| {
-                if t.pending.is_some() {
-                    Some(("等待删除 · 展开可撤销".to_owned(), p.warn))
+                if let Some(pending) = &t.pending {
+                    Some((
+                        format!("{} · 展开撤销", pending.caption(Instant::now())),
+                        p.warn,
+                    ))
                 } else {
-                    t.job.as_ref().map(|job| (job.status.clone(), p.accent))
+                    t.job.as_ref().map(|job| {
+                        if job.cancel.load(Ordering::Acquire) {
+                            ("正在取消…".into(), p.dim)
+                        } else {
+                            (
+                                job.status.clone(),
+                                job.flow.map_or(p.accent, |flow| flow.color(p)),
+                            )
+                        }
+                    })
                 }
             });
         let item_height = |inset| content_height - w.pixel_snap(px(inset)) * 2.;
@@ -177,21 +189,6 @@ impl Rusth {
             } else if n > 0 {
                 name += &format!(" #{}", n + 1)
             }
-            let status = if s
-                .agent
-                .as_ref()
-                .is_some_and(|a| a.locked() && a.output.running)
-            {
-                p.info
-            } else if s.term.online {
-                p.accent
-            } else if s.failed.is_some() {
-                p.bad
-            } else if s.reconnecting {
-                p.warn
-            } else {
-                p.info
-            };
             tabs = tabs.child(
                 tab(("tab", id).into(), id)
                     .on_mouse_down(
@@ -205,11 +202,7 @@ impl Rusth {
                         MouseButton::Middle,
                         cx.listener(move |a, _, w, c| a.request_close(id, w, c)),
                     )
-                    .child(
-                        dot(status)
-                            .size(px(6.))
-                            .when(id != self.active && s.term.online, |d| d.opacity(0.62)),
-                    )
+                    .child(motion::status_dot(s, self.active == id, p))
                     .child(div().max_w(px(180.)).truncate().child(name))
                     .child(
                         self.ib(cx, "关闭标签页", "x", false, move |a, w, c| {

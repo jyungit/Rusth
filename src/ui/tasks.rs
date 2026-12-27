@@ -10,8 +10,9 @@ impl Rusth {
             .h(px(35.))
             .mx(px(13.))
             .flex_shrink_0()
-            .border_t_1()
-            .border_color(rgb(p.line))
+            .when(t.job.is_none() && t.pending.is_none(), |v| {
+                v.border_t_1().border_color(rgb(p.line))
+            })
             .justify_end()
             .child(
                 action(cx, "task-center", move |a, w, c| {

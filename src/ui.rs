@@ -36,7 +36,26 @@ struct RunningJob {
     cancellable: bool,
     status: String,
     percent: Option<u64>,
-    flow: Option<(motion::Flow, Instant)>,
+    flow: Option<motion::Flow>,
+}
+impl RunningJob {
+    fn new(op: Job) -> Self {
+        Self {
+            started: chrono::Local::now(),
+            cancel: sftp::new_cancel_flag(),
+            cancellable: op.cancellable(),
+            status: op.initial_status(),
+            percent: None,
+            flow: motion::Flow::for_job(&op),
+            op,
+        }
+    }
+}
+struct PendingDelete {
+    job: Job,
+    name: String,
+    deadline: Instant,
+    delay: Duration,
 }
 struct PendingCwd {
     path: String,
@@ -52,7 +71,6 @@ struct Session {
     term: Terminal,
     latency_ms: Option<u64>,
     stage: usize,
-    since: Instant,
     reconnecting: bool,
     failed: Option<String>,
     trust: Option<(HostKeyInfo, bool)>,
@@ -76,7 +94,7 @@ struct Session {
     job: Option<RunningJob>,
     tasks: std::collections::VecDeque<TaskRecord>,
     tasks_open: bool,
-    pending: Option<(Job, Instant, String)>,
+    pending: Option<PendingDelete>,
     scroll: UniformListScrollHandle,
 }
 impl Session {
@@ -129,7 +147,8 @@ impl Session {
         .then(|| "正在确认终端目录…".into())
     }
     fn locked(&self, path: &str) -> bool {
-        matches!(&self.pending,Some((Job::Delete(paths,_),_,_)) if paths.iter().any(|s| path==s||path.starts_with(&format!("{s}/"))))
+        matches!(self.pending.as_ref().map(|d| &d.job), Some(Job::Delete(paths, _))
+            if paths.iter().any(|s| path == s || path.starts_with(&format!("{s}/"))))
     }
     fn new(id: Id, c: ConnectionInfo, secret: Option<String>) -> Self {
         Self {
@@ -141,7 +160,6 @@ impl Session {
             term: Terminal::new(),
             latency_ms: None,
             stage: 0,
-            since: Instant::now(),
             reconnecting: false,
             failed: None,
             trust: None,

@@ -347,14 +347,15 @@ impl AppState {
             }
             Job::Upload(items) => {
                 let r = sftp::upload_batch(s, &items, &cancel, move |p| {
-                    let value = percent(p.transferred, p.total);
-                    progress(
-                        format!(
-                            "上传 {}/{} · {value}%  {}",
-                            p.file_index, p.file_count, p.file_name
-                        ),
-                        (p.total > 0).then_some(value),
-                    )
+                    let (text, value) = transfer_status(
+                        "上传",
+                        p.file_index,
+                        p.file_count,
+                        &p.file_name,
+                        p.transferred,
+                        p.total,
+                    );
+                    progress(text, value)
                 })
                 .await?;
                 if r.cancelled {
@@ -367,14 +368,15 @@ impl AppState {
             }
             Job::Download(items) => {
                 let r = sftp::download_batch_cancellable(s, &items, &cancel, move |p| {
-                    let value = percent(p.transferred, p.total);
-                    progress(
-                        format!(
-                            "下载 {}/{} · {value}%  {}",
-                            p.file_index, p.file_count, p.file_name
-                        ),
-                        (p.total > 0).then_some(value),
-                    )
+                    let (text, value) = transfer_status(
+                        "下载",
+                        p.file_index,
+                        p.file_count,
+                        &p.file_name,
+                        p.transferred,
+                        p.total,
+                    );
+                    progress(text, value)
                 })
                 .await;
                 if matches!(r, Err(CoreError::Cancelled)) {
@@ -462,6 +464,27 @@ impl AppState {
         }))
     }
 }
+fn transfer_status(
+    verb: &str,
+    index: usize,
+    count: usize,
+    name: &str,
+    done: u64,
+    total: u64,
+) -> (String, Option<u64>) {
+    if total == 0 {
+        return (
+            format!("{verb} {index}/{count} · {}  {name}", format_size(done)),
+            None,
+        );
+    }
+    let value = percent(done, total);
+    (
+        format!("{verb} {index}/{count} · {value}%  {name}"),
+        Some(value),
+    )
+}
+
 fn percent(x: u64, n: u64) -> u64 {
     x.saturating_mul(100).checked_div(n).unwrap_or(0).min(100)
 }
@@ -480,4 +503,21 @@ pub fn format_size(n: u64) -> String {
         }
     }
     format!("{x:.1} {u}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::transfer_status;
+
+    #[test]
+    fn transfer_status_only_reports_known_percentages() {
+        assert_eq!(
+            transfer_status("上传", 1, 2, "a", 36, 100),
+            ("上传 1/2 · 36%  a".into(), Some(36))
+        );
+        assert_eq!(
+            transfer_status("下载", 2, 3, "b", 1024, 0),
+            ("下载 2/3 · 1.0 KB  b".into(), None)
+        );
+    }
 }

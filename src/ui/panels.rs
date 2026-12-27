@@ -376,13 +376,11 @@ impl Rusth {
                     .occlude(),
             );
         }
-        let spine = motion::spine(t, p, w, cx);
         let mut workspace = row()
             .relative()
             .size_full()
             .bg(rgb(p.sidebar_bg))
-            .child(host)
-            .child(spine);
+            .child(host);
         if side {
             workspace = workspace
                 .child(
@@ -502,7 +500,7 @@ impl Rusth {
             )
         }
         if commands {
-            return self.job_footer(panel.child(self.command_panel(cx)), t, cx);
+            return self.job_footer(panel.child(self.command_panel(cx)), t, w, cx);
         }
         let path = t.path.clone();
         let mut nav = row()
@@ -808,7 +806,7 @@ impl Rusth {
             }
             panel = panel.child(local)
         }
-        panel = self.job_footer(panel, t, cx);
+        panel = self.job_footer(panel, t, w, cx);
         if self.editing_path {
             panel = panel.child(self.path_dropdown(t, cx));
         }
@@ -894,72 +892,76 @@ impl Rusth {
         }
         drop.child(list)
     }
-    fn job_footer(&self, mut panel: Div, t: &Session, cx: &Context<Self>) -> Div {
+    fn job_footer(&self, mut panel: Div, t: &Session, w: &Window, cx: &Context<Self>) -> Div {
         let id = t.id;
         let p = self.p;
         if let Some(job) = &t.job {
             let flag = job.cancel.clone();
             let cancelling = flag.load(Ordering::Acquire);
-            let color = job.flow.map_or(p.accent, |(f, _)| f.color(p));
+            let color = job.flow.map_or(p.accent, |f| f.color(p));
             let text = if cancelling {
                 "正在取消…".into()
             } else {
                 job.status.clone()
             };
-            panel = panel.child(
-                col()
-                    .flex_shrink_0()
-                    .child(div().h(px(2.)).bg(rgb(p.line)).when_some(
-                        job.percent,
-                        |track, value| {
-                            track.child(
-                                div()
-                                    .h_full()
-                                    .w(relative(value as f32 / 100.))
-                                    .bg(rgb(color)),
-                            )
-                        },
-                    ))
-                    .child(
-                        row()
-                            .h(px(38.))
-                            .px(px(10.))
-                            .gap(px(8.))
-                            .when(job.percent.is_none() && !cancelling, |v| {
-                                v.child(busy_icon(p, cx))
-                            })
-                            .child(label(text, 12., p.text).flex_1().min_w_0().truncate())
-                            .when(job.cancellable && !cancelling, |v| {
-                                v.child(self.ib(cx, "取消操作", "x", false, move |_, _, _| {
-                                    flag.store(true, Ordering::Release)
-                                }))
-                            }),
-                    ),
-            );
+            let activity = row()
+                .flex_shrink_0()
+                .h(px(46.))
+                .ml(px(16.))
+                .mr(px(10.))
+                .gap(px(9.))
+                .when(!cancelling, |r| match job.flow {
+                    Some(flow) => r.child(motion::task_icon(flow, job.percent.is_none(), p)),
+                    None => r.child(busy_icon(p, cx)),
+                })
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(5.))
+                        .child(
+                            label(text.clone(), 12., p.text)
+                                .id("task-status")
+                                .truncate()
+                                .tooltip(move |_, c| {
+                                    c.new(|_| Hint(text.clone().into(), p)).into()
+                                }),
+                        )
+                        .when_some(job.percent.filter(|_| !cancelling), |v, value| {
+                            v.child(motion::transfer_progress(id, value, color))
+                        }),
+                )
+                .when(job.cancellable && !cancelling, |v| {
+                    v.child(self.ib(cx, "取消操作", "x", false, move |_, _, _| {
+                        flag.store(true, Ordering::Release)
+                    }))
+                });
+            panel = panel.child(activity);
         }
-        if let Some((_, until, name)) = &t.pending {
-            let n = until
-                .saturating_duration_since(Instant::now())
-                .as_secs_f32()
-                .ceil()
-                .max(1.);
+        if let Some(pending) = &t.pending {
+            let now = Instant::now();
+            let bar = pending.indicator(now, w, cx, p);
+            let name = pending.name.rsplit('/').next().unwrap_or(&pending.name);
             panel = panel.child(
                 row()
+                    .flex_shrink_0()
                     .mx(px(8.))
                     .my(px(6.))
                     .rounded(px(8.))
                     .bg(Hsla::from(rgb(p.warn)).opacity(0.09))
-                    .gap(px(6.))
+                    .gap(px(9.))
                     .p(px(8.))
+                    .child(ico("clock", 15., p.warn))
                     .child(
-                        label(
-                            format!("{n} 秒后删除 {}", name.rsplit('/').next().unwrap_or(name)),
-                            12.,
-                            p.warn,
-                        )
-                        .truncate()
-                        .min_w_0()
-                        .flex_1(),
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(5.))
+                            .child(
+                                label(format!("{} {name}", pending.caption(now)), 12., p.warn)
+                                    .truncate(),
+                            )
+                            .child(bar),
                     )
                     .child(self.btn(cx, "撤销", ButtonKind::Secondary, move |a, _, _| {
                         if let Some(t) = a.tab(id) {

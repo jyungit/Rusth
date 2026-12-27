@@ -766,6 +766,125 @@ fn check_filtered_favorites(
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
 }
 
+// Measure the painted fill, not just the layout or the reported byte count.
+pub(super) fn task_fraction(w: &Window, color: u32) -> Option<f32> {
+    let bar = CONTROLS.with_borrow(|v| v.get("task-track").copied())?;
+    assert!(bar.left() > w.viewport_size().width * 0.5);
+    let image = w.render_to_image().unwrap();
+    let scale = image.width() as f32 / f32::from(w.viewport_size().width);
+    let pixel = |v: Pixels| (f32::from(v) * scale).round() as u32;
+    let y = pixel(bar.center().y);
+    let range = pixel(bar.left())..pixel(bar.right());
+    let width = range.len();
+    assert!(width > 80);
+    let rgb = color.to_be_bytes();
+    let filled = range
+        .filter(|&x| {
+            image.get_pixel(x, y).0[..3]
+                .iter()
+                .zip(&rgb[1..])
+                .all(|(&a, &b)| a.abs_diff(b) <= 3)
+        })
+        .count();
+    Some(filled as f32 / width as f32)
+}
+
+fn check_status_dot(w: &Window, id: Id, color: u32) {
+    let image = w.render_to_image().unwrap();
+    let scale = image.width() as f32 / f32::from(w.viewport_size().width);
+    let pixel = |v: Pixels| (f32::from(v) * scale).round() as u32;
+    let at = control(&format!("tab-dot-{id}")).center();
+    assert_eq!(
+        image.get_pixel(pixel(at.x), pixel(at.y)).0[..3],
+        color.to_be_bytes()[1..]
+    );
+    // Connecting and disconnected sessions must leave the terminal edge untouched.
+    assert!((pixel(px(views::TITLE_BAR_HEIGHT + 1.))..image.height())
+        .all(|y| image.get_pixel(1, y) == image.get_pixel(pixel(px(9.)), y)));
+}
+
+fn check_activity(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    let reduced = c.reduce_motion();
+    c.set_reduce_motion(true);
+    let id = view.read(c).active;
+    let p = view.read(c).p;
+    for (connecting, retry, color) in [
+        (true, false, p.info),
+        (true, true, p.warn),
+        (false, false, p.accent),
+    ] {
+        view.update(c, |a, c| {
+            let t = a.tab(id).unwrap();
+            t.term.online = !connecting;
+            t.reconnecting = retry;
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        check_status_dot(w, id, color);
+    }
+
+    // Draw known byte counts without depending on loopback transfer speed.
+    for (op, verb, percent, file) in [
+        (Job::Upload(vec![]), "上传", 36, "upload"),
+        (Job::Download(vec![]), "下载", 68, "download"),
+    ] {
+        view.update(c, |a, c| {
+            let t = a.tab(id).unwrap();
+            assert!(t.job.is_none());
+            t.job = Some(RunningJob::new(op));
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        assert!(task_fraction(w, p.accent).is_none());
+        view.update(c, |a, c| {
+            a.receive(
+                Msg::Progress(
+                    id,
+                    format!("{verb} 1/2 · {percent}%  nebula.tar.gz"),
+                    Some(percent),
+                ),
+                w,
+                c,
+            );
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        let fraction = task_fraction(w, p.accent).unwrap();
+        assert!(
+            (fraction - percent as f32 / 100.).abs() < 0.02,
+            "{file} fill = {fraction}"
+        );
+        check_status_dot(w, id, p.accent);
+        w.render_to_image()
+            .unwrap()
+            .save(root.join(format!("{file}.png")))
+            .unwrap();
+        // An updated target starts at the last drawn fill. Disabling motion
+        // must immediately finish interpolation, even in a hidden test window.
+        c.set_reduce_motion(false);
+        view.update(c, |a, c| {
+            a.receive(
+                Msg::Progress(id, format!("{verb} 2/2 · 90%"), Some(90)),
+                w,
+                c,
+            );
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        assert_eq!(task_fraction(w, p.accent), Some(fraction));
+        c.set_reduce_motion(true);
+        w.refresh();
+        w.draw(c).clear(c);
+        assert!((task_fraction(w, p.accent).unwrap() - 0.9).abs() < 0.02);
+        view.update(c, |a, c| {
+            a.tab(id).unwrap().job = None;
+            c.notify();
+        });
+    }
+    c.set_reduce_motion(reduced);
+    w.draw(c).clear(c);
+}
+
 fn check_connection_overlays(
     view: &Entity<Rusth>,
     w: &mut Window,
@@ -786,6 +905,7 @@ fn check_connection_overlays(
         .unwrap()
         .save(root.join("connection-failed.png"))
         .unwrap();
+    check_status_dot(w, view.read(c).active, view.read(c).p.bad);
     // The bottom notification must leave all action buttons clickable.
     for name in ["修改凭据", "重试"] {
         press(w, c, name);
@@ -837,6 +957,7 @@ impl Rusth {
                     eprintln!("step {step}");
                     if step == 11 {
                         check_latency(&weak.upgrade().unwrap(), w, c, &path);
+                        check_activity(&weak.upgrade().unwrap(), w, c, &path);
                     }
                     if step == 14 {
                         // Capture dialogs in their settled state even when several
@@ -853,9 +974,14 @@ impl Rusth {
                         check_compact_library(&weak.upgrade().unwrap(), w, c, &path);
                     }
                     if step == 26 {
+                        let p = weak.upgrade().unwrap().read(c).p;
+                        let remaining = task_fraction(w, p.warn).unwrap();
+                        assert!(remaining > 0. && remaining <= 1.);
                         press(w, c, "收起侧栏 · Ctrl+B");
+                        assert!(task_fraction(w, p.warn).is_none());
                         assert!(!weak.upgrade().unwrap().read(c).prefs.sidebar);
                         press(w, c, "展开侧栏查看任务");
+                        assert!(task_fraction(w, p.warn).unwrap() <= remaining + 0.01);
                         assert!(weak.upgrade().unwrap().read(c).prefs.sidebar);
                     }
                     if step == 38 { check_tab_hover(&weak.upgrade().unwrap(), w, c); }
@@ -964,8 +1090,6 @@ impl Rusth {
                                 assert!(!a.form_error.is_empty());
                                 assert_eq!(a.text(0,c), "keep-my-input");
                                 a.cancel_modal(w, c);
-                                a.tab(a.active).unwrap().pending = None;
-                                a.refresh_files(a.active);
                             }
                             28 => {
                                 assert!(a.current().unwrap().files.iter().any(|e|e.name=="welcome.txt"));
@@ -1126,6 +1250,11 @@ impl Rusth {
                             w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
                         }
                         13 => w.simulate_mouse_move(point(px(90.), px(180.)), c),
+                        26 => {
+                            press(w, c, "撤销");
+                            assert!(weak.upgrade().unwrap().read(c).current().unwrap().pending.is_none());
+                            weak.update(c, |a, _| a.refresh_files(a.active)).unwrap();
+                        }
                         35 => {
                             // Capture the progress panel before the local server replies.
                             w.draw(c).clear(c);

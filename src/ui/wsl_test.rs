@@ -122,70 +122,44 @@ impl Trial {
     fn check_motion(
         &self,
         step: usize,
-        samples: &mut Vec<i32>,
+        samples: &mut Vec<f32>,
         done: bool,
         w: &mut Window,
         c: &mut App,
     ) {
-        let up = step == 11;
-        let name = if up { "upload" } else { "download" };
+        let name = if step == 11 { "upload" } else { "download" };
         if done {
-            // A wrap jumps across nearly the entire track. Count only forward motion
-            // within a cycle, and require multiple independently drawn frames.
-            let forward = samples
-                .windows(2)
-                .filter(|s| if up { s[0] > s[1] } else { s[0] < s[1] })
-                .count();
-            assert!(forward >= 2, "{name} peak positions: {samples:?}");
-            eprintln!("{name} verified, peak y = {samples:?}");
+            let forward = samples.windows(2).filter(|pair| pair[1] > pair[0]).count();
+            assert!(forward >= 2, "{name} fill fractions: {samples:?}");
+            eprintln!("{name} verified, fill = {samples:?}");
             samples.clear();
             return;
         }
         w.draw(c).clear(c);
-        let image = w.render_to_image().unwrap();
-        let (width, height) = image.dimensions();
-        let scale = width as f32 / f32::from(w.viewport_size().width);
-        let top = f32::from(w.pixel_snap(px(views::TITLE_BAR_HEIGHT))) * scale;
-        let track = top.round() as u32..height;
-        let green = |y: u32| image.get_pixel(1, y)[1];
-        let y = track.clone().max_by_key(|&row| green(row)).unwrap();
-        let offset = (track.len() as f32 * 0.075) as u32;
-        if green(y) < 155 || y < track.start + offset || y + offset >= track.end {
-            return;
-        }
-        let before = green(y - offset) as i32;
-        let after = green(y + offset) as i32;
+        let color = theme::DARK.accent;
+        let Some(fraction) = super::smoke::task_fraction(w, color) else {
+            return; // Still preparing, or refreshing the list after completion.
+        };
         if samples.len() < 2 {
-            image
+            w.render_to_image()
+                .unwrap()
                 .save(self.root.join(format!("{name}-{:02}.png", samples.len())))
                 .unwrap();
         }
-        eprintln!(
-            "{name} y={y}, green above/peak/below = {before}/{}/{after}",
-            green(y)
-        );
-        assert!(
-            if up {
-                after - before > 45
-            } else {
-                before - after > 45
-            },
-            "reversed {name} tail"
-        );
-        samples.push(y as i32);
-        if up && matches!(samples.len(), 3 | 4) {
-            // Exercise the GPUI preference in this isolated test process only.
+        samples.push(fraction);
+        if samples.len() == 3 {
+            // With reduced motion the fill jumps directly to the target and stays there.
             c.set_reduce_motion(true);
             w.refresh();
             w.draw(c).clear(c);
-            let still = w.render_to_image().unwrap();
-            let center = (track.start + track.end) / 2;
-            let peak = track.max_by_key(|&row| still.get_pixel(1, row)[1]).unwrap();
-            assert!(peak.abs_diff(center) <= 2 && still.get_pixel(1, peak)[1] > 155);
-            eprintln!("Reduced motion verified, peak y = {peak}");
-            if samples.len() == 3 {
-                still.save(self.root.join("reduced-motion.png")).unwrap();
-            }
+            let still = super::smoke::task_fraction(w, color).unwrap();
+            assert!(still >= fraction);
+            w.draw(c).clear(c);
+            assert_eq!(super::smoke::task_fraction(w, color), Some(still));
+            w.render_to_image()
+                .unwrap()
+                .save(self.root.join(format!("{name}-reduced-motion.png")))
+                .unwrap();
             c.set_reduce_motion(false);
             w.refresh();
         }
