@@ -1,4 +1,4 @@
-//! Keep connection feedback on the tab and file activity beside the task controls.
+//! Title bar and file activity motion.
 use super::*;
 use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
 
@@ -16,6 +16,46 @@ pub(super) fn sync_preference(cx: &mut App) {
     .is_ok()
     {
         cx.set_reduce_motion(enabled == 0);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct LogoHover {
+    hovered: bool,
+    start: Option<Instant>,
+    from: f32,
+}
+
+impl LogoHover {
+    pub(super) fn set(&mut self, hovered: bool, now: Instant, reduced: bool) {
+        // Reverse at the current position even if the pointer leaves mid-transition.
+        self.from = self.position(now);
+        self.start = (!reduced).then_some(now);
+        self.hovered = hovered;
+    }
+
+    fn position(&self, now: Instant) -> f32 {
+        let Some(start) = self.start else {
+            return f32::from(self.hovered);
+        };
+        let elapsed = now.saturating_duration_since(start).as_secs_f32();
+        if self.hovered {
+            (self.from + elapsed / 0.240).min(1.)
+        } else {
+            (self.from - elapsed / 0.140).max(0.)
+        }
+    }
+
+    pub(super) fn mix(&self, w: &Window, cx: &App) -> f32 {
+        let target = f32::from(self.hovered);
+        if cx.reduce_motion() {
+            return target;
+        }
+        let t = self.position(Instant::now());
+        if t != target && w.is_visible() {
+            w.request_animation_frame();
+        }
+        t * t * (3. - 2. * t)
     }
 }
 
@@ -166,7 +206,28 @@ impl PendingDelete {
 
 #[cfg(test)]
 mod tests {
-    use super::{breathe, Duration, Flow, Instant, Job, PendingDelete};
+    use super::{breathe, Duration, Flow, Instant, Job, LogoHover, PendingDelete};
+
+    #[test]
+    fn logo_reverses_without_jumping_and_respects_reduced_motion() {
+        let mut hover = LogoHover::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(hover.position(start), 0.);
+        hover.set(true, start, false);
+        assert_eq!(hover.position(at(120)), 0.5);
+        hover.set(false, at(120), false);
+        assert_eq!(hover.position(at(120)), 0.5);
+        assert_eq!(hover.position(at(190)), 0.);
+        hover.set(true, at(200), false);
+        assert_eq!(hover.position(at(440)), 1.);
+        hover.set(false, at(440), false);
+        assert_eq!(hover.position(at(580)), 0.);
+        hover.set(true, at(600), true);
+        assert_eq!(hover.position(at(600)), 1.);
+        hover.set(false, at(601), true);
+        assert_eq!(hover.position(at(601)), 0.);
+    }
 
     #[test]
     fn tab_pulse_is_visible_at_rest_and_continuous() {

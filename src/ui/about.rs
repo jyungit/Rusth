@@ -94,7 +94,7 @@ impl Rusth {
             .rounded(px(15.))
             .justify_center()
             .bg(rgb(0x17191f))
-            .child(views::logo(42., 0xf2f6f9, 0x40e8b1));
+            .child(views::logo(42., rgb(0xf2f6f9), rgb(0x40e8b1)));
         let identity = col()
             .items_center()
             .gap(px(4.))

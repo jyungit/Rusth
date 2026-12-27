@@ -13,7 +13,7 @@ fn latency_label(ms: Option<u64>, p: Palette) -> (String, u32) {
     }
 }
 
-pub(super) fn logo(size: f32, letter: u32, prompt: u32) -> Div {
+pub(super) fn logo(size: f32, letter: Rgba, prompt: Rgba) -> Div {
     // The two strokes from assets/rusth.svg share a tight viewBox. GPUI tints each SVG separately.
     const R: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="90 94 324 324">
         <path d="M121 132H295A66 66 0 0 1 295 264H266L382 380" fill="none" stroke="black" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
@@ -21,7 +21,7 @@ pub(super) fn logo(size: f32, letter: u32, prompt: u32) -> Div {
     const PROMPT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="90 94 324 324">
         <path d="M121 232 195 306 121 380" fill="none" stroke="black" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>"#;
-    let stroke = |data: &[u8], color| svg().data(data).size_full().text_color(rgb(color));
+    let stroke = |data: &[u8], color: Rgba| svg().data(data).size_full().text_color(color);
     div()
         .relative()
         .size(px(size))
@@ -30,7 +30,11 @@ pub(super) fn logo(size: f32, letter: u32, prompt: u32) -> Div {
         .child(stroke(PROMPT, prompt).absolute().inset_0())
 }
 
-fn wordmark(p: Palette, cx: &Context<Rusth>) -> Stateful<Div> {
+fn wordmark(app: &Rusth, w: &Window, cx: &Context<Rusth>) -> Stateful<Div> {
+    let p = app.p;
+    let t = app.logo_hover.mix(w, cx);
+    let letter = rgb(p.text);
+    let prompt = rgb(p.logo_prompt);
     action(cx, "关于 Rusth", |a, w, c| {
         let previous = w.focused(c);
         a.show(Modal::About { previous }, w, c);
@@ -41,11 +45,18 @@ fn wordmark(p: Palette, cx: &Context<Rusth>) -> Stateful<Div> {
     .px(px(7.))
     .ml(px(-7.))
     .mr(px(5.))
-    .rounded(px(7.))
-    .hover(move |s| s.bg(rgb(p.hover)))
+    .on_hover(cx.listener(|a, hovered: &bool, _, c| {
+        a.logo_hover
+            .set(*hovered, Instant::now(), c.reduce_motion());
+        c.notify();
+    }))
     .tooltip(move |_, c| c.new(|_| Hint("关于 Rusth".into(), p)).into())
     .gap(px(1.))
-    .child(logo(15., p.text, p.logo_prompt))
+    .child(logo(
+        15.,
+        letter.blend(prompt.alpha(t)),
+        prompt.blend(letter.alpha(t)),
+    ))
     .child(label("usth", 19., p.text).font_weight(FontWeight::BOLD))
 }
 
@@ -242,7 +253,7 @@ impl Rusth {
             .pr(px(3.))
             .gap(w.pixel_snap(px(4.)))
             .bg(rgb(p.bar))
-            .child(wordmark(p, cx).h(button_height))
+            .child(wordmark(self, w, cx).h(button_height))
             .child(
                 row()
                     .min_w_0()

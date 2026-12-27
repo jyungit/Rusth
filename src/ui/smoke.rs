@@ -233,6 +233,18 @@ fn check_about(
     c.set_reduce_motion(true);
     let focus = w.focused(c);
     let active = view.read(c).active;
+    let logo = control("关于 Rusth");
+    w.simulate_mouse_move(logo.center(), c);
+    w.draw(c).clear(c);
+    assert_eq!(view.read(c).logo_hover.mix(w, c), 1.);
+    assert_eq!(control("关于 Rusth"), logo);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join(format!("{name}-hover.png")))
+        .unwrap();
+    w.simulate_mouse_move(point(px(118.), px(88.)), c);
+    w.draw(c).clear(c);
+    assert_eq!(view.read(c).logo_hover.mix(w, c), 0.);
     press(w, c, "关于 Rusth");
     assert!(matches!(view.read(c).modal, Some(Modal::About { .. })));
     for label in [
