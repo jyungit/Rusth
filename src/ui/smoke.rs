@@ -751,6 +751,19 @@ fn check_compact_library(
         .unwrap()
         .save(root.join("library-compact.png"))
         .unwrap();
+    let location = control("location");
+    let scroll = view.read(c).vault_scroll.clone();
+    scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+    w.draw(c).clear(c);
+    assert!(scroll.offset().y < px(0.));
+    assert_eq!(control("location"), location);
+    assert!(control("连接").bottom() < location.top());
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("library-scrolled.png"))
+        .unwrap();
+    scroll.set_offset(Point::default());
+    w.draw(c).clear(c);
     check_help(view, w, c, root, true);
     press(w, c, "列表视图");
     assert_eq!(control("host-icon-0").left(), control("host-icon-1").left());
@@ -781,6 +794,18 @@ fn check_compact_library(
     });
     c.set_reduce_motion(reduced);
     w.draw(c).clear(c);
+}
+
+fn check_window_controls(w: &Window) {
+    let side = w.pixel_snap(px(views::TITLE_BAR_HEIGHT));
+    let mut right = w.pixel_snap(w.viewport_size().width);
+    for id in ["关闭窗口", "最大化或还原", "最小化"] {
+        let button = control(id);
+        assert_eq!(button.size, size(side, side), "{id}");
+        assert_eq!(button.top(), px(0.), "{id}");
+        assert_eq!(button.right(), right, "{id}");
+        right = button.left();
+    }
 }
 
 fn check_tab_hover(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
@@ -1394,7 +1419,13 @@ impl Rusth {
                         w.render_to_image().unwrap().save(path.join(format!("{name}.png"))).unwrap();
                     }
                     eprintln!("step {step}");
+                    if matches!(step, 0 | 20) {
+                        check_window_controls(w);
+                    }
                     if step == 0 {
+                        w.simulate_mouse_move(control("关闭窗口").center(), c);
+                        w.draw(c).clear(c);
+                        w.render_to_image().unwrap().save(path.join("close-hover.png")).unwrap();
                         press(w,c,"帮助");
                         press(w,c,"返回连接库");
                     }

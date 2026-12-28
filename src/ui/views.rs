@@ -252,11 +252,43 @@ impl Rusth {
                 |icon| icon.group_hover("title-tab", move |s| s.text_color(rgb(p.text))),
             ))
             .child("连接库");
+        let caption_button = |button: Stateful<Div>| button.size(content_height).rounded(px(0.));
+        let window_controls = row()
+            .flex_shrink_0()
+            .child(caption_button(self.ib(
+                cx,
+                "最小化",
+                "minus",
+                false,
+                |_, w, _| w.minimize_window(),
+            )))
+            .child(
+                caption_button(self.ib(
+                    cx,
+                    "最大化或还原",
+                    if w.is_maximized() { "copy" } else { "square" },
+                    false,
+                    |_, w, _| w.zoom_window(),
+                ))
+                .window_control_area(WindowControlArea::Max),
+            )
+            .child(caption_button(self.ib(
+                cx,
+                "关闭窗口",
+                "x",
+                false,
+                |a, w, c| {
+                    if a.sessions.is_empty() {
+                        w.remove_window()
+                    } else {
+                        a.show(Modal::Quit, w, c)
+                    }
+                },
+            )));
         row()
             .h(px(TITLE_BAR_HEIGHT))
             .flex_shrink_0()
             .pl(px(15.))
-            .pr(px(3.))
             .gap(w.pixel_snap(px(4.)))
             .bg(rgb(p.bar))
             .child(wordmark(self, w, cx).h(button_height))
@@ -303,36 +335,7 @@ impl Rusth {
                     .h(button_height)
                     .mr(px(20.)),
             )
-            .child(
-                self.ib(cx, "最小化", "minus", false, |_, w, _| {
-                    w.minimize_window()
-                })
-                .w(px(46.))
-                .h(button_height),
-            )
-            .child(
-                self.ib(
-                    cx,
-                    "最大化或还原",
-                    if w.is_maximized() { "copy" } else { "square" },
-                    false,
-                    |_, w, _| w.zoom_window(),
-                )
-                .w(px(46.))
-                .h(button_height)
-                .window_control_area(WindowControlArea::Max),
-            )
-            .child(
-                self.ib(cx, "关闭窗口", "x", false, |a, w, c| {
-                    if a.sessions.is_empty() {
-                        w.remove_window()
-                    } else {
-                        a.show(Modal::Quit, w, c)
-                    }
-                })
-                .w(px(46.))
-                .h(button_height),
-            )
+            .child(window_controls)
     }
     pub(super) fn connection_state(&self, t: &Session) -> (&'static str, u32, Option<String>) {
         let p = self.p;

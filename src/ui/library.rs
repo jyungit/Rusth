@@ -421,7 +421,7 @@ impl Rusth {
         }
     }
 
-    pub(super) fn vault(&self, w: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn vault(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let width = (f32::from(w.viewport_size().width) - 96.).min(1140.);
         let filter = self.query.read(cx).content.trim().to_lowercase();
@@ -511,24 +511,15 @@ impl Rusth {
             }
         };
         let footer = row()
+            .w_full()
+            .flex_shrink_0()
+            .justify_center()
+            .pt(px(10.))
+            .pb(px(14.))
             .gap(px(7.))
-            .mt(px(19.))
             .child(ico("shield-check", 14., p.quiet))
-            .child(
-                label("凭据由当前 Windows 用户加密保护", 12., p.quiet)
-                    .id("vault-protection")
-                    .tooltip(move |_, c| {
-                        c.new(|_| {
-                            Hint(
-                                "凭据由 Windows DPAPI 加密。主机密钥在身份验证前核对并保存在本机。"
-                                    .into(),
-                                p,
-                            )
-                        })
-                        .into()
-                    }),
-            )
-            .child(spacer())
+            .child(label("凭据由当前 Windows 用户加密保护", 12., p.quiet))
+            .child(dot(p.quiet).size(px(4.)).mx(px(3.)).opacity(0.8))
             .child(
                 action(cx, "location", |a, _, c| {
                     c.reveal_path(&a.state.dir.join("connections.json"))
@@ -537,16 +528,16 @@ impl Rusth {
                 .gap(px(5.))
                 .h(px(28.))
                 .px(px(5.))
-                .mr(px(-5.))
-                .rounded(px(6.))
-                .hover(move |v| v.bg(rgb(p.hover)))
+                .mx(px(-5.))
                 .child(label("存储位置", 12., p.dim))
                 .child(ico("external-link", 12., p.dim)),
             );
-        col()
+        let scroll = col()
             .id("vault-scroll")
             .track_scroll(&self.vault_scroll)
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .items_center()
             .overflow_y_scroll()
             .pt(px(if w.viewport_size().height < px(760.) {
@@ -558,7 +549,7 @@ impl Rusth {
                 col()
                     .w(px(width))
                     .flex_shrink_0()
-                    .pb(px(40.))
+                    .pb(px(16.))
                     .child(
                         row()
                             .justify_between()
@@ -566,9 +557,9 @@ impl Rusth {
                             .child(heading)
                             .child(self.library_toolbar(w, cx)),
                     )
-                    .child(content)
-                    .child(footer),
-            )
+                    .child(content),
+            );
+        col().size_full().child(scroll).child(footer)
     }
 }
 
