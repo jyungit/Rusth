@@ -1041,11 +1041,7 @@ impl Rusth {
                     .child(label("终端", 12., p.quiet).px(px(8.)).py(px(5.)).mt(px(9.)))
                     .child(self.setting(
                         cx,
-                        col().gap(px(2.)).child("自动补全").child(label(
-                            "→ 接受 · F2 列表 · Ctrl+空格 查询远端",
-                            12.,
-                            p.dim,
-                        )),
+                        "自动补全",
                         ["停用", "启用"],
                         usize::from(self.prefs.autocomplete),
                         |a, i| {
