@@ -314,6 +314,15 @@ pub struct SshSession {
     input: tokio::sync::mpsc::Sender<TerminalCommand>,
 }
 
+/// Explicit, read-only lookups. No interactive command line or fragment is
+/// ever interpreted by an exec channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NameQuery {
+    GitBranches(String),
+    Containers { running: bool },
+    Services { user: bool },
+}
+
 fn shell_startup() -> String {
     let script = include_str!("shell/start.sh")
         .replace("@BASH@", include_str!("shell/init.bash"))
@@ -655,20 +664,92 @@ impl SshSession {
 
     /// Query the remote account database on a separate channel from the terminal.
     async fn lookup_account_name(&self, database: &str, id: u32) -> Option<String> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let command = format!("getent {database} {id} | cut -d: -f1,3");
+        self.read_lookup(&command, None, 4096, 2)
+            .await?
+            .lines()
+            .find_map(|line| {
+                let (name, found_id) = line.split_once(':')?;
+                (found_id.parse::<u32>().ok()? == id
+                    && !name.is_empty()
+                    && !name.chars().any(char::is_control))
+                .then(|| name.to_owned())
+            })
+    }
+
+    pub async fn completion_names(&self, query: &NameQuery) -> Option<Vec<String>> {
+        let mut stdin = None;
+        let command = match query {
+            NameQuery::GitBranches(dir) => {
+                if !dir.starts_with('/') || dir.len() > 4096 || dir.chars().any(char::is_control) {
+                    return None;
+                }
+                // Supply the directory as data, even when it contains shell syntax.
+                stdin = Some(format!("{dir}\n"));
+                r#"sh -c 'IFS= read -r dir && git --no-pager -C "$dir" for-each-ref --format="%(refname:short)" refs/heads/'"#
+            }
+            NameQuery::Containers { running: true } => "docker ps --format '{{.Names}}'",
+            NameQuery::Containers { running: false } => "docker ps -a --format '{{.Names}}'",
+            NameQuery::Services { user: true } => "systemctl --user list-unit-files --type=service --no-pager --no-legend --plain --no-ask-password",
+            NameQuery::Services { user: false } => "systemctl list-unit-files --type=service --no-pager --no-legend --plain --no-ask-password",
+        };
+        let output = self
+            .read_lookup(command, stdin.as_deref(), 256 * 1024, 5)
+            .await?;
+        Some(
+            output
+                .lines()
+                .filter_map(|line| {
+                    let name = match query {
+                        NameQuery::Services { .. } => {
+                            let unit = line.split_ascii_whitespace().next()?;
+                            if !unit.ends_with(".service") {
+                                return None;
+                            }
+                            unit
+                        }
+                        _ => line,
+                    };
+                    (!name.is_empty()
+                        && name.len() <= 255
+                        && !name.starts_with('-')
+                        && name
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || "-_./+@".contains(c)))
+                    .then(|| name.to_owned())
+                })
+                .take(4096)
+                .collect(),
+        )
+    }
+
+    async fn read_lookup(
+        &self,
+        command: &str,
+        stdin: Option<&str>,
+        limit: usize,
+        seconds: u64,
+    ) -> Option<String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
         let mut channel = tokio::time::timeout_at(deadline, self.handle.channel_open_session())
             .await
             .ok()?
             .ok()?;
-        let command = format!("getent {database} {id} | cut -d: -f1,3");
-        let name = tokio::time::timeout_at(deadline, async {
+        let result = tokio::time::timeout_at(deadline, async {
             channel.exec(true, command).await.ok()?;
+            if let Some(data) = stdin {
+                if !request_accepted(&mut channel).await {
+                    return None;
+                }
+                channel.data(data.as_bytes()).await.ok()?;
+                channel.eof().await.ok()?;
+            }
             let mut output = Vec::new();
             let mut succeeded = false;
             while let Some(message) = channel.wait().await {
                 match message {
                     russh::ChannelMsg::Data { data } => {
-                        if output.len() + data.len() > 4096 {
+                        if output.len() + data.len() > limit {
                             return None;
                         }
                         output.extend_from_slice(&data);
@@ -684,19 +765,13 @@ impl SshSession {
             if !succeeded {
                 return None;
             }
-            std::str::from_utf8(&output).ok()?.lines().find_map(|line| {
-                let (name, found_id) = line.split_once(':')?;
-                (found_id.parse::<u32>().ok()? == id
-                    && !name.is_empty()
-                    && !name.chars().any(char::is_control))
-                .then(|| name.to_owned())
-            })
+            String::from_utf8(output).ok()
         })
         .await
         .ok()
         .flatten();
         let _ = tokio::time::timeout(Duration::from_millis(100), channel.close()).await;
-        name
+        result
     }
 
     pub async fn disconnect(&self) -> Result<()> {

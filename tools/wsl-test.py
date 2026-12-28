@@ -16,11 +16,17 @@ parser.add_argument('--distro', default='Ubuntu')
 parser.add_argument('--pi-cli', type=Path, help='pi-coding-agent dist/bundle/cli.js')
 parser.add_argument('--node', type=Path, default=ROOT/'target/wsl-deps/package/bin/node')
 parser.add_argument('--probe', action='store_true')
+parser.add_argument('--completion', choices=['auto', 'detect'], help='Test predictions in a real interactive shell')
+parser.add_argument('--zsh', metavar='WSL_PATH', help='Run --completion with this Zsh executable inside WSL')
 parser.add_argument('--agent', action='store_true', help='Exercise the stdio MCP bridge and a dedicated PTY')
 parser.add_argument('--bridge', type=Path, default=ROOT/'target/debug/rusth-mcp.exe',
                     help='Use an already built bridge for --agent, for example the release binary')
 parser.add_argument('--motion', action='store_true', help='Rate-limit private SFTP using pv and verify rendered transfer frames')
 args = parser.parse_args()
+if args.zsh and not args.completion:
+    parser.error('--zsh requires --completion')
+if args.completion and (args.probe or args.agent or args.motion or args.pi_cli):
+    parser.error('--completion runs independently of other trials')
 wsl = ['wsl.exe', '-d', args.distro, '-u', 'root', '--exec']
 
 
@@ -258,6 +264,8 @@ with tempfile.TemporaryDirectory(prefix='keys-', dir=profile) as temp:
         extra = [linux_path(args.node), linux_path(args.pi_cli)]
     if args.motion:
         extra.append('--motion')
+    if args.completion:
+        extra.extend(['--completion', args.zsh or '/bin/bash'])
     with sp.Popen([*wsl, 'python3', 'tools/wsl-server.py', str(port), linux_path(key.with_suffix('.pub')), *extra],
                   stdin=sp.PIPE, stdout=sp.PIPE, encoding='utf-8') as server:
         try:
@@ -285,6 +293,7 @@ with tempfile.TemporaryDirectory(prefix='keys-', dir=profile) as temp:
                            RUSTH_WSL_KEY=str(key), RUSTH_WSL_PI=str(int(bool(args.pi_cli))),
                            RUSTH_WSL_MOTION=str(int(args.motion)), RUSTH_WSL_AGENT=str(int(args.agent)))
                 env.pop('RUSTH_SMOKE_PORT', None)
+                env['RUSTH_WSL_COMPLETION'] = args.completion or ''
                 startup = sp.STARTUPINFO()
                 startup.dwFlags |= sp.STARTF_USESHOWWINDOW
                 startup.wShowWindow = sp.SW_HIDE

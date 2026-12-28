@@ -92,7 +92,7 @@ impl DirectoryHistory {
         }
     }
 
-    fn get(&self, path: &str) -> Option<Arc<[RemoteEntry]>> {
+    pub(super) fn get(&self, path: &str) -> Option<Arc<[RemoteEntry]>> {
         self.cache
             .iter()
             .find(|d| d.path == path && d.time.elapsed() < Duration::from_secs(120))
@@ -211,6 +211,7 @@ impl Session {
                 let files: Arc<[_]> = files.into();
                 if !refresh {
                     self.directories.save(path.clone(), files.clone());
+                    self.term.prediction.refresh_directory();
                 }
                 self.display(path, files, list.direction);
                 refresh

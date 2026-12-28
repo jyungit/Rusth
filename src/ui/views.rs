@@ -448,6 +448,29 @@ impl Rusth {
         self.store();
         w.focus(&self.focus, cx)
     }
+    pub(super) fn query_prediction(&mut self) -> bool {
+        if !self.prefs.autocomplete {
+            return false;
+        }
+        let id = self.active;
+        let Some(t) = self.tab(id).filter(|s| s.agent.is_none() && s.term.online) else {
+            return false;
+        };
+        if t.term.prediction.querying() {
+            return true;
+        }
+        let cwd = if t.pending_cwd.is_none() { &t.cwd } else { "" };
+        let Some((token, query)) = t.term.request_prediction(cwd, &t.home) else {
+            return false;
+        };
+        let state = self.state.clone();
+        let tx = self.tx.clone();
+        self.state.run(async move {
+            let result = state.lookup(id, query).await;
+            let _ = tx.try_send(Msg::Suggestions(id, token, result));
+        });
+        true
+    }
     fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let key = k.key.as_str();
@@ -594,6 +617,27 @@ impl Rusth {
                 }
             } else if ctrl && key == "v" && app_shortcuts {
                 self.clip(w, cx)
+            } else if self.prefs.autocomplete
+                && ((key == "space"
+                    && ctrl
+                    && !m.shift
+                    && !m.alt
+                    && !m.platform
+                    && self.query_prediction())
+                    || self.terminal().is_some_and(|t| t.prediction_key(k)))
+            {
+                if key == "f2" {
+                    if let Some(t) = self
+                        .current()
+                        .filter(|s| s.term.prediction.suffix().is_none())
+                    {
+                        self.note(if t.term.prediction.list {
+                            "自动补全 · 候选列表"
+                        } else {
+                            "自动补全 · 行内预测"
+                        });
+                    }
+                }
             } else if let Some(text) = self.terminal().and_then(|t| t.key(k)) {
                 self.send(&text)
             } else {
@@ -614,6 +658,21 @@ impl Render for Rusth {
         let p = self.p;
         if cx.try_global() != Some(&p.input) {
             cx.set_global(p.input);
+        }
+        let focused = self.focus.is_focused(w) && self.modal.is_none() && self.popup.is_none();
+        if let Some(t) = self.sessions.iter_mut().find(|s| s.id == self.active) {
+            let scope = t.command_scope.as_deref();
+            t.term
+                .prediction
+                .enable(self.prefs.autocomplete && scope.is_some() && t.agent.is_none());
+            let history = scope.map(|s| self.prefs.history(s)).unwrap_or_default();
+            let sources = crate::terminal::completion::Sources {
+                history,
+                cwd: if t.pending_cwd.is_none() { &t.cwd } else { "" },
+                home: &t.home,
+                cached: &|path| t.directories.get(path),
+            };
+            t.term.update_prediction(sources, focused);
         }
         let main = if let Some(t) = self.current() {
             let workspace = self.workspace(t, w, cx);

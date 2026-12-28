@@ -5323,7 +5323,7 @@ dependencies = [
 
 [[package]]
 name = "rusth"
-version = "0.3.15"
+version = "0.3.16"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -5346,6 +5346,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-segmentation",
+ "unicode-width",
  "uuid",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -5354,7 +5355,7 @@ dependencies = [
 
 [[package]]
 name = "rusth-core"
-version = "0.3.15"
+version = "0.3.16"
 dependencies = [
  "base64 0.22.1",
  "bytes",

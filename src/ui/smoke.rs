@@ -23,7 +23,7 @@ pub(super) fn track_control(name: String) -> impl IntoElement {
     .inset_0()
 }
 
-fn control(name: &str) -> Bounds<Pixels> {
+pub(super) fn control(name: &str) -> Bounds<Pixels> {
     CONTROLS.with_borrow(|targets| {
         *targets
             .get(name)
@@ -42,7 +42,14 @@ pub(super) fn press(w: &mut Window, c: &mut App, name: &str) {
     w.draw(c).clear(c);
 }
 
-fn click(w: &mut Window, cx: &mut App, x: f32, y: f32, button: MouseButton, click_count: usize) {
+pub(super) fn click(
+    w: &mut Window,
+    cx: &mut App,
+    x: f32,
+    y: f32,
+    button: MouseButton,
+    click_count: usize,
+) {
     click_modified(
         w,
         cx,
@@ -529,6 +536,15 @@ fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
     assert_eq!(Prefs::load(root).unwrap().divider, 3);
     press(w, c, "渐淡");
     assert_eq!(Prefs::load(root).unwrap().divider, 1);
+    assert!(Prefs::load(root).unwrap().autocomplete);
+    press(w, c, "停用");
+    assert!(!Prefs::load(root).unwrap().autocomplete);
+    press(w, c, "启用");
+    assert!(Prefs::load(root).unwrap().autocomplete);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("completion-settings.png"))
+        .unwrap();
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
     w.draw(c).clear(c);
     w.render_to_image()
@@ -1341,7 +1357,7 @@ impl Rusth {
                                 assert!(t.term.online && t.files.iter().any(|e|e.name=="welcome.txt"));
                                 assert!(t.latency_ms.is_some());
                                 assert_eq!(t.term.markers.len(), 4);
-                                assert_eq!(a.prefs.history.iter().map(|v|v.command.as_str()).collect::<Vec<_>>(), ["date", "whoami", "ls", "pwd"]);
+                                assert_eq!(a.commands().iter().map(|v|v.command.as_str()).collect::<Vec<_>>(), ["date", "whoami", "ls", "pwd"]);
                                 assert!(t.term.selection().is_none());
                                 a.toast = None;
                                 a.terminal().unwrap().hover = Some(2);

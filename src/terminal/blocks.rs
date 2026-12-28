@@ -212,6 +212,11 @@ impl Terminal {
 
     fn shell_event(&mut self, event: ShellEvent) {
         let row = self.term.grid().cursor.point.line.0;
+        // Readline also repeats A/B on SIGWINCH (e.g. when the minimap
+        // first appears). The existing edit still has to match its echo.
+        if !matches!(event, ShellEvent::Prompt | ShellEvent::Input) {
+            self.prediction.clear_line();
+        }
         match event {
             ShellEvent::Clear => {
                 self.markers.clear();

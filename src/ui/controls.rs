@@ -271,17 +271,17 @@ impl Rusth {
     fn setting(
         &self,
         cx: &Context<Self>,
-        title: &'static str,
+        title: impl IntoElement,
         options: impl IntoIterator<Item = &'static str>,
         selected: usize,
-        set: fn(&mut Prefs, usize),
+        set: fn(&mut Self, usize),
     ) -> Div {
         let colors = self.p.settings_switch;
         let mut opts = row().bg(rgb(colors.track)).p(px(3.)).rounded(px(8.));
         for (i, name) in options.into_iter().enumerate() {
             let selected_bg = (i == selected).then_some(colors.selected);
             opts = opts.child(self.option(cx, name, selected_bg, move |a, _, _| {
-                set(&mut a.prefs, i);
+                set(a, i);
                 a.store()
             }));
         }
@@ -669,7 +669,7 @@ impl Rusth {
                 ok = "继续粘贴";
                 "确认多行粘贴"
             }
-            Modal::Snippet(_) => {
+            Modal::Snippet(..) => {
                 body = body.child(self.form_field(0, "命令", w, cx));
                 ok = "保存";
                 "常用命令"
@@ -1010,7 +1010,7 @@ impl Rusth {
                         "主题",
                         theme::THEMES.iter().map(|&(name, _)| name),
                         self.prefs.theme,
-                        |p, i| p.theme = i,
+                        |a, i| a.prefs.theme = i,
                     ))
                     .child(
                         self.setting(
@@ -1020,7 +1020,7 @@ impl Rusth {
                             GAPS.iter()
                                 .position(|&(_, id)| id == self.prefs.divider)
                                 .unwrap_or(2),
-                            |p, i| p.divider = GAPS[i].1,
+                            |a, i| a.prefs.divider = GAPS[i].1,
                         ),
                     )
                     .child(self.setting(
@@ -1028,14 +1028,34 @@ impl Rusth {
                         "连接图标",
                         ["像素风景", "简约"],
                         usize::from(self.prefs.simple_icons),
-                        |p, i| p.simple_icons = i == 1,
+                        |a, i| a.prefs.simple_icons = i == 1,
                     ))
                     .child(self.setting(
                         cx,
                         "光标样式",
                         ["方块", "竖线", "下划线"],
                         self.prefs.cursor,
-                        |p, i| p.cursor = i,
+                        |a, i| a.prefs.cursor = i,
+                    ));
+                menu = menu
+                    .child(label("终端", 12., p.quiet).px(px(8.)).py(px(5.)).mt(px(9.)))
+                    .child(self.setting(
+                        cx,
+                        col().gap(px(2.)).child("自动补全").child(label(
+                            "→ 接受 · F2 列表 · Ctrl+空格 查询远端",
+                            12.,
+                            p.dim,
+                        )),
+                        ["停用", "启用"],
+                        usize::from(self.prefs.autocomplete),
+                        |a, i| {
+                            a.prefs.autocomplete = i == 1;
+                            if !a.prefs.autocomplete {
+                                for session in &mut a.sessions {
+                                    session.term.prediction.enable(false);
+                                }
+                            }
+                        },
                     ));
                 menu = menu
                     .child(label("文件", 12., p.quiet).px(px(8.)).py(px(5.)).mt(px(9.)))
@@ -1044,7 +1064,7 @@ impl Rusth {
                         "返回上一级",
                         ["双击", "单击"],
                         usize::from(self.prefs.parent_single_click),
-                        |p, i| p.parent_single_click = i == 1,
+                        |a, i| a.prefs.parent_single_click = i == 1,
                     ));
                 menu = menu.child(
                     row()
@@ -1153,6 +1173,16 @@ impl Rusth {
                 item!("全选", "files", |a, _, _| if let Some(t) = a.terminal() {
                     t.select_all()
                 });
+                if self.prefs.autocomplete
+                    && self.current().is_some_and(|s| {
+                        let cwd = if s.pending_cwd.is_none() { &s.cwd } else { "" };
+                        s.term.prediction_lookup(cwd, &s.home).is_some()
+                    })
+                {
+                    item!("查询远端候选    Ctrl+空格", "search", |a, _, _| {
+                        a.query_prediction();
+                    });
+                }
                 if !locked {
                     item!("中断    Ctrl+C", "plug", |a, _, _| a.send("\x03"));
                     item!("清屏", "trash-2", |a, _, _| a.clear())
@@ -1161,8 +1191,7 @@ impl Rusth {
             Popup::Command(command) => {
                 // Another session can move a history entry while its menu is open.
                 let pinned = self
-                    .prefs
-                    .history
+                    .commands()
                     .iter()
                     .any(|e| e.command == command && e.favorite);
                 let target = command.clone();
@@ -1170,8 +1199,9 @@ impl Rusth {
                     if pinned { "取消置顶" } else { "置顶" },
                     "pin",
                     move |a, _, _| {
-                        if let Some(entry) =
-                            a.prefs.history.iter_mut().find(|e| e.command == target)
+                        if let Some(entry) = a
+                            .commands_mut()
+                            .and_then(|h| h.iter_mut().find(|e| e.command == target))
                         {
                             entry.favorite = !entry.favorite;
                             a.store();
@@ -1183,13 +1213,15 @@ impl Rusth {
                     .copy(copy.clone(), c));
                 let edit = command.clone();
                 item!("编辑命令…", "pencil", move |a, w, c| a.show(
-                    Modal::Snippet(Some(edit.clone())),
+                    Modal::Snippet(id, Some(edit.clone())),
                     w,
                     c
                 ));
                 item!("从历史中移除", "trash-2", move |a, _, _| {
-                    a.prefs.history.retain(|entry| entry.command != command);
-                    a.store();
+                    if let Some(history) = a.commands_mut() {
+                        history.retain(|entry| entry.command != command);
+                        a.store();
+                    }
                 });
             }
             Popup::Ancestors(hidden) => {

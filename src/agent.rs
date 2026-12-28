@@ -414,7 +414,7 @@ async fn run_terminal(
         .await
         .map_err(|_| CoreError::Channel("创建独立终端超时".into()))??;
     let (input, mut rx) = mpsc::unbounded_channel();
-    let _ = tx.try_send(Msg::Connected(id, input));
+    let _ = tx.try_send(Msg::Connected(id, input, None));
     let result = async {
         loop {
             tokio::select! {
