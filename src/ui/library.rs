@@ -254,7 +254,13 @@ impl Rusth {
         w.focus(&field.read(cx).focus_handle.clone(), cx);
     }
 
-    fn host_entry(&self, index: usize, h: &ConnectionInfo, cx: &Context<Self>) -> Stateful<Div> {
+    fn host_entry(
+        &self,
+        index: usize,
+        h: &ConnectionInfo,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let p = self.p;
         let list = self.prefs.library_list;
         let index = self.prefs.host_icons.get(&h.id).copied().unwrap_or(index);
@@ -269,7 +275,6 @@ impl Rusth {
             .cursor_pointer()
             .w_full()
             .flex_shrink_0()
-            .hover(move |v| v.bg(rgb(p.hover)))
             .on_click(cx.listener(move |a, e: &ClickEvent, w, c| {
                 if e.click_count() == 2 {
                     a.start(host.clone(), None, None, None, w, c)
@@ -293,24 +298,29 @@ impl Rusth {
             .text_ellipsis_middle()
             .font_family("Consolas")
             .tooltip(move |_, c| c.new(|_| Hint(hint.clone(), p)).into());
-        let (glyph, auth) = if h.auth_method == AuthMethod::PrivateKey {
+        let (glyph, method) = if h.auth_method == AuthMethod::PrivateKey {
             ("key-round", "OpenSSH 私钥")
         } else {
             ("lock-keyhole", "密码")
         };
+        let meta = if list { p.dim } else { p.quiet };
         let auth = row()
-            .gap(px(6.))
+            .gap(px(if list { 6. } else { 7. }))
             .child(ico(glyph, 14., p.quiet))
-            .child(label(auth, if list { 13. } else { 12. }, p.dim));
+            .child(label(method, if list { 13. } else { 12. }, meta));
+        let status = if h.has_saved_secret {
+            "凭据已保存"
+        } else {
+            "凭据未保存"
+        };
         let saved = label(
             match (list, h.has_saved_secret) {
-                (true, true) => "已保存",
+                (_, true) => "已保存",
                 (true, false) => "未保存",
-                (false, true) => "凭据已保存",
-                (false, false) => "凭据未保存",
+                (false, false) => status,
             },
             if list { 13. } else { 12. },
-            if h.has_saved_secret { p.dim } else { p.warn },
+            if h.has_saved_secret { meta } else { p.warn },
         );
         let more = self.menu_button(cx, "更多连接操作", "ellipsis", Popup::Card(h.clone()));
         let connect = action(cx, "连接", move |a, w, c| {
@@ -319,14 +329,18 @@ impl Rusth {
         .aria_label("连接")
         .gap(px(5.))
         .h(px(30.))
-        .px(px(5.))
         .rounded(px(6.))
         .flex_shrink_0()
-        .hover(move |v| v.bg(rgb(p.soft)))
-        .child(label("连接", 13., p.accent))
-        .child(ico("arrow-right", 14., p.accent));
+        .hover(move |v| v.bg(rgb(p.soft)));
+        let caption = label("连接", 13., p.accent);
         if list {
+            let connect =
+                connect
+                    .px(px(5.))
+                    .child(caption)
+                    .child(ico("arrow-right", 14., p.accent));
             host_row
+                .hover(move |v| v.bg(rgb(p.hover)))
                 .h(px(58.))
                 .px(px(14.))
                 .rounded(px(9.))
@@ -349,44 +363,65 @@ impl Rusth {
                         .child(more),
                 )
         } else {
+            let hover = w.use_keyed_state(format!("card-hover-{}", h.id), cx, |_, _| {
+                motion::CardHover::default()
+            });
+            let t = match &self.popup {
+                Some((Popup::Card(open), _)) if open.id == h.id => 1.,
+                _ => hover.read(cx).mix(w, cx),
+            };
+            let details = row()
+                .id("host-credentials")
+                .gap(px(7.))
+                .child(auth)
+                .child(label("·", 12., p.quiet))
+                .child(saved)
+                .tooltip(move |_, c| {
+                    c.new(|_| Hint(format!("{method} · {status}").into(), p))
+                        .into()
+                });
+            // Reserve the caption's width so the arrow and its hit target never move.
+            let connect = connect
+                .px(px(6.))
+                .mr(px(-6.))
+                .child(caption.opacity(t))
+                .child(ico("arrow-right", 17., p.accent));
             host_row
+                .on_hover(move |over, _, cx| {
+                    hover.update(cx, |fade, cx| {
+                        fade.set(*over, Instant::now(), cx.reduce_motion());
+                        cx.notify();
+                    });
+                })
                 .relative()
                 .flex_col()
                 .items_stretch()
                 .justify_between()
-                .h(px(154.))
+                .h(px(126.))
                 .rounded(px(12.))
-                .bg(rgb(p.surface))
-                .pt(px(25.))
-                .px(px(22.))
-                .pb(px(16.))
+                .bg(rgb(p.surface).blend(rgb(p.popup).alpha(t)))
+                .pt(px(20.))
+                .px(px(20.))
+                .pb(px(13.))
                 .child(
                     row()
-                        .gap(px(14.))
-                        .child(self.host_icon(index, 46., cx))
+                        .gap(px(13.))
+                        .child(self.host_icon(index, 42., cx))
                         .child(
                             col()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(5.))
-                                .child(name.pr(px(24.)))
+                                .gap(px(4.))
+                                .child(name.line_height(px(22.)).pr(px(28.)))
                                 .child(address),
                         ),
                 )
-                .child(more.absolute().top(px(18.)).right(px(16.)))
-                .child(
-                    row()
-                        .gap(px(6.))
-                        .child(auth)
-                        .child(label("·", 12., p.quiet))
-                        .child(saved)
-                        .child(spacer())
-                        .child(connect.mr(px(-5.))),
-                )
+                .child(more.absolute().top(px(15.)).right(px(14.)))
+                .child(row().justify_between().child(details).child(connect))
         }
     }
 
-    pub(super) fn vault(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn vault(&self, w: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.p;
         let width = (f32::from(w.viewport_size().width) - 96.).min(1140.);
         let filter = self.query.read(cx).content.trim().to_lowercase();
@@ -448,7 +483,7 @@ impl Rusth {
                 .child(label("没有匹配的连接", 15., p.text))
                 .child(self.btn(cx, "清空搜索", ButtonKind::Secondary, Self::clear_query))
         } else {
-            let entries = hosts.into_iter().map(|(i, h)| self.host_entry(i, h, cx));
+            let entries = hosts.into_iter().map(|(i, h)| self.host_entry(i, h, w, cx));
             if self.prefs.library_list {
                 col()
                     .w_full()

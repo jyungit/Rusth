@@ -582,6 +582,49 @@ fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         };
         assert_ne!(at(0.15), at(0.52), "missing landscape {i} on first draw");
     }
+    // The last card owns the last registered connect target. Hovering its
+    // landscape should reveal the label without shifting the button.
+    let connect = control("连接");
+    let pixel = |v: Pixels| (f32::from(v) * scale).round() as u32;
+    let x0 = pixel(connect.left() + px(6.));
+    let y0 = pixel(connect.top() + px(6.));
+    let mut caption = (x0..pixel(connect.center().x))
+        .flat_map(|x| (y0..pixel(connect.bottom() - px(6.))).map(move |y| (x, y)));
+    let idle = image.get_pixel(x0, y0);
+    assert!(caption.clone().all(|(x, y)| image.get_pixel(x, y) == idle));
+    w.simulate_mouse_move(control("host-icon-8").center(), c);
+    w.draw(c).clear(c);
+    assert_eq!(control("连接"), connect);
+    let hovered = w.render_to_image().unwrap();
+    let fill = hovered.get_pixel(x0, y0);
+    assert!(caption
+        .clone()
+        .any(|(x, y)| hovered.get_pixel(x, y) != fill));
+    hovered.save(root.join("library-hover.png")).unwrap();
+    w.simulate_mouse_move(point(px(18.), px(92.)), c);
+    w.draw(c).clear(c);
+    assert_eq!(control("连接"), connect);
+    let restored = w.render_to_image().unwrap();
+    assert!(caption.all(|(x, y)| restored.get_pixel(x, y) == idle));
+    press(w, c, "更多连接操作");
+    assert!(
+        matches!(&view.read(c).popup, Some((Popup::Card(h), MenuAnchor::Button(_))) if h.name == "Raspberry Pi")
+    );
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    view.update(c, |a, c| {
+        a.prefs.theme = 3;
+        c.notify();
+    });
+    w.simulate_mouse_move(control("host-icon-8").center(), c);
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("library-light.png"))
+        .unwrap();
+    view.update(c, |a, c| {
+        a.prefs.theme = 0;
+        c.notify();
+    });
     check_help(view, w, c, root, false);
     press(w, c, "列表视图");
     assert!(Prefs::load(root).unwrap().library_list);
