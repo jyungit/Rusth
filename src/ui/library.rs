@@ -121,25 +121,31 @@ impl Rusth {
         .child(label(caption, 13., p.ink).font_weight(FontWeight::SEMIBOLD))
     }
 
-    fn library_toolbar(&self, w: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn library_search(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.p;
-        let toolbar =
-            row()
-                .gap(px(15.))
-                .child(self.menu_button(cx, "MCP 服务器", "mcp", Popup::Mcp));
-        if self.connections.is_empty() {
-            return toolbar;
-        }
-        let filter = &self.query.read(cx).content;
-        let focused = self.query.read(cx).focus_handle.is_focused(w);
-        let search = row()
-            .id("vault-search")
-            .aria_label("搜索连接")
-            .w(px(if w.viewport_size().width < px(1080.) {
+        let (field, id, title, clear, width) = if let Some(help) = &self.help {
+            (&help.query, "help-search", "搜索帮助", "清空帮助搜索", 330.)
+        } else {
+            let width = if w.viewport_size().width < px(1080.) {
                 250.
             } else {
                 280.
-            }))
+            };
+            (
+                &self.query,
+                "vault-search",
+                "搜索连接",
+                "清空搜索内容",
+                width,
+            )
+        };
+        let filter = &field.read(cx).content;
+        let focus = field.read(cx).focus_handle.clone();
+        let focused = focus.is_focused(w);
+        row()
+            .id(id)
+            .aria_label(title)
+            .w(px(width))
             .h(px(36.))
             .pl(px(11.))
             .pr(px(6.))
@@ -156,8 +162,8 @@ impl Rusth {
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|a, _, w, c| {
-                    w.focus(&a.query.read(c).focus_handle.clone(), c);
+                cx.listener(move |_, _, w, c| {
+                    w.focus(&focus, c);
                     c.notify();
                 }),
             )
@@ -167,17 +173,39 @@ impl Rusth {
                     .min_w_0()
                     .flex_1()
                     .overflow_hidden()
-                    .child(self.query.clone()),
+                    .child(field.clone()),
             )
             .when(!filter.is_empty(), |v| {
                 v.child(
-                    self.ib(cx, "清空搜索内容", "x", false, Self::clear_query)
+                    self.ib(cx, clear, "x", false, Self::clear_query)
                         .size(px(25.)),
                 )
             })
-            .when(filter.is_empty() && !focused, |v| {
+            .when(self.help.is_none() && filter.is_empty() && !focused, |v| {
                 v.child(label("Ctrl+F", 12., p.quiet).flex_shrink_0().mr(px(4.)))
-            });
+            })
+    }
+
+    fn library_toolbar(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let toolbar = row()
+            .gap(px(15.))
+            .child(
+                action(cx, "帮助", Self::open_help)
+                    .aria_label("帮助")
+                    .h(px(36.))
+                    .px(px(7.))
+                    .mr(px(-7.))
+                    .gap(px(7.))
+                    .rounded(px(7.))
+                    .hover(move |s| s.bg(rgb(p.hover)))
+                    .child(ico("circle-help", 17., p.dim))
+                    .child(label("帮助", 13., p.dim)),
+            )
+            .child(self.menu_button(cx, "MCP 服务器", "mcp", Popup::Mcp));
+        if self.connections.is_empty() {
+            return toolbar;
+        }
         let mut modes = row()
             .bg(rgb(p.surface))
             .p(px(3.))
@@ -210,15 +238,20 @@ impl Rusth {
             );
         }
         toolbar
-            .child(search)
+            .child(self.library_search(w, cx))
             .child(modes)
             .child(self.new_connection(cx, "新建连接"))
     }
 
-    fn clear_query(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.query.update(cx, |f, c| f.set("", c));
-        self.vault_scroll.set_offset(Point::default());
-        w.focus(&self.query.read(cx).focus_handle.clone(), cx);
+    pub(super) fn clear_query(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let field = if let Some(help) = &self.help {
+            &help.query
+        } else {
+            self.vault_scroll.set_offset(Point::default());
+            &self.query
+        };
+        field.update(cx, |f, c| f.set("", c));
+        w.focus(&field.read(cx).focus_handle.clone(), cx);
     }
 
     fn host_entry(&self, index: usize, h: &ConnectionInfo, cx: &Context<Self>) -> Stateful<Div> {

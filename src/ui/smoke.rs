@@ -504,6 +504,72 @@ fn preview_hosts(template: &ConnectionInfo) -> Vec<ConnectionInfo> {
     .collect()
 }
 
+fn check_help(
+    view: &Entity<Rusth>,
+    w: &mut Window,
+    c: &mut App,
+    root: &std::path::Path,
+    compact: bool,
+) {
+    let filter = view.read(c).query.clone();
+    filter.update(c, |f, c| f.set("Orion", c));
+    press(w, c, "帮助");
+    w.simulate_mouse_move(point(px(18.), px(92.)), c);
+    w.draw(c).clear(c);
+    let capture = |name: &str, w: &mut Window| {
+        w.render_to_image()
+            .unwrap()
+            .save(root.join(format!("{name}.png")))
+            .unwrap();
+    };
+    capture(if compact { "help-compact" } else { "help" }, w);
+    press(w, c, "为什么 Ctrl+C 有时会中断命令？");
+    press(w, c, "文件与目录");
+    if compact {
+        capture("help-files", w);
+        press(w, c, "返回连接库");
+    } else {
+        w.dispatch_keystroke(Keystroke::parse("ctrl-f").unwrap(), c);
+        let query = view.read(c).help.as_ref().unwrap().query.clone();
+        assert!(query.read(c).focus_handle.is_focused(w));
+        query.update(c, |f, c| f.set("Ctrl+C", c));
+        w.draw(c).clear(c);
+        control("help-results-4");
+        capture("help-search", w);
+        query.update(c, |f, c| f.set("F2", c));
+        w.draw(c).clear(c);
+        control("help-results-2");
+        query.update(c, |f, c| f.set("no matching shortcut", c));
+        press(w, c, "清空帮助关键词");
+        assert!(query.read(c).content.is_empty());
+        query.update(c, |f, c| f.set("路径", c));
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+        assert!(query.read(c).content.is_empty());
+        press(w, c, "怎样让文件面板跟随终端目录？");
+        press(w, c, "MCP 与 Agent");
+        press(w, c, "勾选主机授权意味着什么？");
+        capture("help-agent", w);
+        press(w, c, "终端");
+        view.update(c, |a, c| {
+            a.prefs.theme = 3;
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        capture("help-light", w);
+        view.update(c, |a, c| {
+            a.prefs.theme = 0;
+            c.notify();
+        });
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    }
+    assert!(view.read(c).help.is_none());
+    w.draw(c).clear(c);
+    assert_eq!(filter.read(c).content.as_ref(), "Orion");
+    press(w, c, "清空搜索内容");
+    view.update(c, |a, c| w.focus(&a.focus, c));
+    w.draw(c).clear(c);
+}
+
 fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
     let image = w.render_to_image().unwrap();
     let scale = image.width() as f32 / f32::from(w.viewport_size().width);
@@ -516,6 +582,7 @@ fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         };
         assert_ne!(at(0.15), at(0.52), "missing landscape {i} on first draw");
     }
+    check_help(view, w, c, root, false);
     press(w, c, "列表视图");
     assert!(Prefs::load(root).unwrap().library_list);
     w.render_to_image()
@@ -641,6 +708,7 @@ fn check_compact_library(
         .unwrap()
         .save(root.join("library-compact.png"))
         .unwrap();
+    check_help(view, w, c, root, true);
     press(w, c, "列表视图");
     assert_eq!(control("host-icon-0").left(), control("host-icon-1").left());
     w.render_to_image()
@@ -1283,6 +1351,10 @@ impl Rusth {
                         w.render_to_image().unwrap().save(path.join(format!("{name}.png"))).unwrap();
                     }
                     eprintln!("step {step}");
+                    if step == 0 {
+                        press(w,c,"帮助");
+                        press(w,c,"返回连接库");
+                    }
                     if step == 11 {
                         check_about(&weak.upgrade().unwrap(), w, c, &path, "about");
                         check_latency(&weak.upgrade().unwrap(), w, c, &path);

@@ -522,9 +522,32 @@ impl Rusth {
             cx.notify();
             return;
         }
-        if id == 0 && !self.connections.is_empty() && ctrl && key == "f" && !m.alt && !m.shift {
-            self.vault_scroll.set_offset(Point::default());
-            w.focus(&self.query.read(cx).focus_handle.clone(), cx);
+        if let Some(help) = &self.help {
+            let field = help.query.read(cx);
+            if field.focus_handle.is_focused(w) && field.composing() {
+                return;
+            }
+            if key == "escape" {
+                if field.content.is_empty() {
+                    self.select(0, w, cx);
+                } else {
+                    self.clear_query(w, cx);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
+        if id == 0 && ctrl && key == "f" && !m.alt && !m.shift {
+            let field = if let Some(help) = &self.help {
+                &help.query
+            } else if !self.connections.is_empty() {
+                self.vault_scroll.set_offset(Point::default());
+                &self.query
+            } else {
+                return;
+            };
+            w.focus(&field.read(cx).focus_handle.clone(), cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -674,6 +697,9 @@ impl Render for Rusth {
             };
             t.term.update_prediction(sources, focused);
         }
+        if let Some(help) = &mut self.help {
+            help.refresh(cx);
+        }
         let main = if let Some(t) = self.current() {
             let workspace = self.workspace(t, w, cx);
             if let Some(agent) = &t.agent {
@@ -685,6 +711,8 @@ impl Render for Rusth {
             } else {
                 workspace.into_any_element()
             }
+        } else if let Some(help) = &self.help {
+            self.help_page(help, w, cx).into_any_element()
         } else {
             self.vault(w, cx).into_any_element()
         };

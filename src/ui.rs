@@ -267,6 +267,7 @@ pub struct Rusth {
     file_focus: FocusHandle,
     tab_scroll: ScrollHandle,
     vault_scroll: ScrollHandle,
+    help: Option<help::Help>,
     connections: Vec<ConnectionInfo>,
     sessions: Vec<Session>,
     active: Id,
@@ -414,6 +415,7 @@ impl Rusth {
             file_focus: cx.focus_handle(),
             tab_scroll: ScrollHandle::new(),
             vault_scroll: ScrollHandle::new(),
+            help: None,
             connections,
             sessions: vec![],
             active: 0,
@@ -496,6 +498,7 @@ mod actions;
 mod agent_control;
 mod controls;
 mod files;
+mod help;
 mod library;
 mod mcp;
 mod mcp_settings;

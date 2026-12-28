@@ -22,6 +22,7 @@ impl Rusth {
         if let Some(t) = self.terminal() {
             t.prediction.hide();
         }
+        self.help = None;
         self.active = id;
         if let Some(index) = self.sessions.iter().position(|t| t.id == id) {
             self.tab_scroll.scroll_to_item(index);
