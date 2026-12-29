@@ -414,7 +414,7 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
     w.simulate_mouse_move(position, c);
     w.draw(c).clear(c);
     assert!(view.read(c).popup.is_none(), "hover must not open details");
-    for close in ["escape", "button", "outside", "close"] {
+    for close in ["escape", "button", "outside", "close", "disconnect"] {
         press(w, c, "ssh-latency");
         assert!(matches!(
             view.read(c).popup,
@@ -431,6 +431,22 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
             }
             "button" => press(w, c, "ssh-latency"),
             "outside" => click(w, c, 200., 300., MouseButton::Left, 1),
+            "disconnect" => {
+                let id = view.read(c).active;
+                let disconnect = control("断开当前会话");
+                assert!(disconnect.right() < control("关闭连接详情").left());
+                w.simulate_mouse_move(disconnect.center(), c);
+                w.draw(c).clear(c);
+                w.render_to_image()
+                    .unwrap()
+                    .save(root.join("disconnect-hover.png"))
+                    .unwrap();
+                press(w, c, "断开当前会话");
+                assert!(matches!(view.read(c).modal, Some(Modal::Close(tab)) if tab == id));
+                w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+                assert!(view.read(c).modal.is_none());
+                assert!(view.read(c).get(id).unwrap().term.online);
+            }
             _ => press(w, c, "关闭连接详情"),
         }
         assert!(view.read(c).popup.is_none(), "cannot close via {close}");
@@ -458,6 +474,8 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         }
     }
 
+    // A connection may drop while its details are open.
+    press(w, c, "ssh-latency");
     for online in [false, true] {
         view.update(c, |a, c| {
             a.tab(a.active).unwrap().term.online = online;
@@ -468,7 +486,12 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
             CONTROLS.with_borrow(|targets| targets.contains_key("ssh-latency")),
             online
         );
+        assert_eq!(
+            CONTROLS.with_borrow(|targets| targets.contains_key("断开当前会话")),
+            online
+        );
     }
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
 }
 
 // Extra hosts exist only in the view. The fixture never writes their credentials,
@@ -646,17 +669,36 @@ fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         .save(root.join("library-themes.png"))
         .unwrap();
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    press(w, c, "连接图标");
     press(w, c, "简约");
     assert!(Prefs::load(root).unwrap().simple_icons);
+    press(w, c, "命令间隔");
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("settings-dark-expanded.png"))
+        .unwrap();
     press(w, c, "留白");
     assert_eq!(Prefs::load(root).unwrap().divider, 3);
+    press(w, c, "命令间隔");
     press(w, c, "渐淡");
     assert_eq!(Prefs::load(root).unwrap().divider, 1);
+    press(w, c, "光标样式");
+    press(w, c, "竖线");
+    assert_eq!(Prefs::load(root).unwrap().cursor, 1);
+    press(w, c, "光标样式");
+    press(w, c, "方块");
     assert!(Prefs::load(root).unwrap().autocomplete);
+    press(w, c, "自动补全");
     press(w, c, "停用");
     assert!(!Prefs::load(root).unwrap().autocomplete);
+    press(w, c, "自动补全");
     press(w, c, "启用");
     assert!(Prefs::load(root).unwrap().autocomplete);
+    let undo = view.read(c).prefs.undo;
+    press(w, c, "延长撤销时间");
+    assert_eq!(Prefs::load(root).unwrap().undo, undo + 1);
+    press(w, c, "缩短撤销时间");
+    assert_eq!(Prefs::load(root).unwrap().undo, undo);
     w.render_to_image()
         .unwrap()
         .save(root.join("completion-settings.png"))
@@ -668,6 +710,7 @@ fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         .save(root.join("library-simple.png"))
         .unwrap();
     press(w, c, "设置");
+    press(w, c, "连接图标");
     press(w, c, "像素风景");
     assert!(!Prefs::load(root).unwrap().simple_icons);
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
@@ -1519,7 +1562,7 @@ impl Rusth {
                                 a.prefs.theme = 3;
                                 assert!(!a.prefs.parent_single_click);
                             }
-                            12 => assert!(matches!(a.popup, Some((Popup::Settings, MenuAnchor::Button(_))))),
+                            12 => assert!(matches!(a.popup, Some((Popup::Settings(None), MenuAnchor::Button(_))))),
                             13 => {
                                 assert!(a.prefs.parent_single_click);
                                 assert_eq!(a.p.fg, 0xebdbb2);
@@ -1724,6 +1767,14 @@ impl Rusth {
                             w.draw(c).clear(c);
                         }
                         12 => {
+                            assert!(CONTROLS.with_borrow(|v| !v.contains_key("断开当前会话")));
+                            press(w, c, "命令间隔");
+                            w.render_to_image().unwrap().save(path.join("settings-expanded.png")).unwrap();
+                            press(w, c, "光标样式");
+                            assert!(CONTROLS.with_borrow(|v| !v.contains_key("渐淡") && v.contains_key("竖线")));
+                            w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+                            w.draw(c).clear(c);
+                            assert!(CONTROLS.with_borrow(|v| !v.contains_key("竖线")));
                             press(w, c, "选择主题");
                             w.render_to_image().unwrap().save(path.join("light-themes.png")).unwrap();
                             for row in theme::DISPLAY_ORDER.chunks(2) {
@@ -1748,6 +1799,7 @@ impl Rusth {
                             w.draw(c).clear(c);
                             w.render_to_image().unwrap().save(path.join("gruvbox-settings.png")).unwrap();
                             press(w, c, "返回设置");
+                            press(w, c, "返回上一级");
                             press(w, c, "单击");
                             w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
                         }

@@ -33,35 +33,33 @@ fn preview(p: Palette, w: &Window) -> Div {
 }
 
 impl Rusth {
-    pub(super) fn theme_setting(&self, target: MenuAnchor, w: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn theme_setting(
+        &self,
+        target: MenuAnchor,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let p = self.p;
         let name = THEMES[theme::resolved_index(self.prefs.theme, w.appearance())].0;
-        row()
-            .p(px(6.))
-            .flex_shrink_0()
-            .justify_between()
-            .child("主题")
-            .child(
-                action(cx, "选择主题", move |a, _, _| {
-                    a.popup = Some((Popup::Themes, target));
-                })
-                .aria_label(format!("选择主题，当前{name}"))
-                .w(px(146.))
-                .h(px(35.))
-                .px(px(10.))
-                .gap(px(9.))
-                .rounded(px(8.))
-                .bg(rgb(p.settings_switch.track))
-                .hover(move |s| s.bg(rgb(p.hover)))
-                .child(div().size(px(20.)).rounded_full().bg(linear_gradient(
-                    135.,
-                    linear_color_stop(rgb(p.term), 0.48),
-                    linear_color_stop(rgb(p.accent), 0.52),
-                )))
-                .child(name)
-                .child(spacer())
-                .child(ico("chevron-right", 16., p.dim)),
-            )
+        action(cx, "选择主题", move |a, _, _| {
+            a.popup = Some((Popup::Themes, target));
+        })
+        .aria_label(format!("选择主题，当前{name}"))
+        .h(px(38.))
+        .flex_shrink_0()
+        .px(px(10.))
+        .gap(px(9.))
+        .rounded(px(8.))
+        .hover(move |s| s.bg(rgb(p.hover)))
+        .child("主题")
+        .child(spacer())
+        .child(div().size(px(16.)).rounded_full().bg(linear_gradient(
+            135.,
+            linear_color_stop(rgb(p.term), 0.48),
+            linear_color_stop(rgb(p.accent), 0.52),
+        )))
+        .child(label(name, 13., p.dim))
+        .child(ico("chevron-right", 14., p.quiet))
     }
 
     pub(super) fn theme_picker(
@@ -79,7 +77,7 @@ impl Rusth {
             .gap(px(7.))
             .child(
                 action(cx, "返回设置", move |a, _, _| {
-                    a.popup = Some((Popup::Settings, target));
+                    a.popup = Some((Popup::Settings(None), target));
                 })
                 .aria_label("返回设置")
                 .size(px(30.))

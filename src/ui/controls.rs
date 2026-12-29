@@ -183,7 +183,7 @@ impl Rusth {
         let active = (mcp && self.prefs.mcp_enabled)
             || match &self.popup {
                 Some((open, MenuAnchor::Button(_))) => match (open, &kind) {
-                    (Popup::Themes, Popup::Settings) => true,
+                    (Popup::Themes, Popup::Settings(_)) => true,
                     (Popup::Command(a), Popup::Command(b)) => a == b,
                     (Popup::Card(a), Popup::Card(b)) => a.id == b.id,
                     _ => std::mem::discriminant(open) == std::mem::discriminant(&kind),
@@ -268,30 +268,6 @@ impl Rusth {
                 v.hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
             })
             .child(text)
-    }
-    fn setting(
-        &self,
-        cx: &Context<Self>,
-        title: impl IntoElement,
-        options: impl IntoIterator<Item = &'static str>,
-        selected: usize,
-        set: fn(&mut Self, usize),
-    ) -> Div {
-        let colors = self.p.settings_switch;
-        let mut opts = row().bg(rgb(colors.track)).p(px(3.)).rounded(px(8.));
-        for (i, name) in options.into_iter().enumerate() {
-            let selected_bg = (i == selected).then_some(colors.selected);
-            opts = opts.child(self.option(cx, name, selected_bg, move |a, _, _| {
-                set(a, i);
-                a.store()
-            }));
-        }
-        row()
-            .p(px(6.))
-            .flex_shrink_0()
-            .justify_between()
-            .child(title)
-            .child(opts)
     }
     fn credential_visibility(&self, saved: Option<String>, cx: &Context<Self>) -> Stateful<Div> {
         let icon = if self.fields[4].read(cx).masked {
@@ -834,7 +810,7 @@ impl Rusth {
         };
         let width = match kind {
             Popup::Connection => 300.,
-            Popup::Settings | Popup::Themes => 368.,
+            Popup::Settings(_) | Popup::Themes => 368.,
             Popup::Add => 304.,
             Popup::Ancestors(_) => (self.sidebar_width(w) - 2. * panels::PATH_MARGIN).min(360.),
             Popup::Mcp => 344.,
@@ -912,6 +888,29 @@ impl Rusth {
                                 .gap(px(7.))
                                 .child(dot(color).size(px(6.)))
                                 .child(label(state, 14., p.text).font_weight(FontWeight::SEMIBOLD))
+                                .when(t.term.online, |r| {
+                                    r.child(
+                                        action(cx, "断开当前会话", move |a, w, c| {
+                                            if a.current()
+                                                .is_some_and(|t| t.id == id && t.term.online)
+                                            {
+                                                a.request_close(id, w, c)
+                                            }
+                                        })
+                                        .aria_label("断开当前会话")
+                                        .h(px(24.))
+                                        .px(px(8.))
+                                        .rounded(px(6.))
+                                        .text_size(px(12.))
+                                        .text_color(rgb(p.dim))
+                                        .bg(Hsla::from(rgb(p.text)).opacity(0.06))
+                                        .hover(move |s| {
+                                            s.bg(Hsla::from(rgb(p.bad)).opacity(0.12))
+                                                .text_color(rgb(p.bad))
+                                        })
+                                        .child("断开"),
+                                    )
+                                })
                                 .child(spacer())
                                 .child(
                                     self.ib(cx, "关闭连接详情", "x", false, |a, _, _| {
@@ -997,94 +996,8 @@ impl Rusth {
             Popup::Themes => {
                 menu = self.theme_picker(menu, *target, w, cx);
             }
-            Popup::Settings => {
-                menu = menu.child(
-                    row()
-                        .px(px(8.))
-                        .py(px(5.))
-                        .child(label("外观", 12., p.quiet))
-                        .child(spacer()),
-                );
-                // Keep persisted divider IDs compatible with older profiles.
-                const GAPS: [(&str, usize); 4] =
-                    [("关闭", 0), ("留白", 3), ("渐淡", 1), ("实线", 2)];
-                menu = menu
-                    .child(self.theme_setting(*target, w, cx))
-                    .child(
-                        self.setting(
-                            cx,
-                            "命令间隔",
-                            GAPS.map(|(name, _)| name),
-                            GAPS.iter()
-                                .position(|&(_, id)| id == self.prefs.divider)
-                                .unwrap_or(2),
-                            |a, i| a.prefs.divider = GAPS[i].1,
-                        ),
-                    )
-                    .child(self.setting(
-                        cx,
-                        "连接图标",
-                        ["像素风景", "简约"],
-                        usize::from(self.prefs.simple_icons),
-                        |a, i| a.prefs.simple_icons = i == 1,
-                    ))
-                    .child(self.setting(
-                        cx,
-                        "光标样式",
-                        ["方块", "竖线", "下划线"],
-                        self.prefs.cursor,
-                        |a, i| a.prefs.cursor = i,
-                    ));
-                menu = menu
-                    .child(label("终端", 12., p.quiet).px(px(8.)).py(px(5.)).mt(px(9.)))
-                    .child(self.setting(
-                        cx,
-                        "自动补全",
-                        ["停用", "启用"],
-                        usize::from(self.prefs.autocomplete),
-                        |a, i| {
-                            a.prefs.autocomplete = i == 1;
-                            if !a.prefs.autocomplete {
-                                for session in &mut a.sessions {
-                                    session.term.prediction.enable(false);
-                                }
-                            }
-                        },
-                    ));
-                menu = menu
-                    .child(label("文件", 12., p.quiet).px(px(8.)).py(px(5.)).mt(px(9.)))
-                    .child(self.setting(
-                        cx,
-                        "返回上一级",
-                        ["双击", "单击"],
-                        usize::from(self.prefs.parent_single_click),
-                        |a, i| a.prefs.parent_single_click = i == 1,
-                    ));
-                menu = menu.child(
-                    row()
-                        .p(px(6.))
-                        .gap(px(7.))
-                        .child("删除撤销")
-                        .child(spacer())
-                        .child(self.ib(cx, "缩短撤销时间", "minus", false, |a, _, _| {
-                            a.prefs.undo = a.prefs.undo.saturating_sub(1);
-                            a.store()
-                        }))
-                        .child(if self.prefs.undo == 0 {
-                            "不撤销".to_string()
-                        } else {
-                            format!("{} 秒", self.prefs.undo)
-                        })
-                        .child(self.ib(cx, "延长撤销时间", "plus", false, |a, _, _| {
-                            a.prefs.undo = (a.prefs.undo + 1).min(10);
-                            a.store()
-                        })),
-                );
-                if self.current().is_some() {
-                    menu = menu.child(div().h(px(1.)).mx(px(7.)).my(px(5.)).bg(rgb(p.line)));
-                    item!("断开当前会话", "plug", move |a, w, c| a
-                        .request_close(id, w, c))
-                }
+            Popup::Settings(_) => {
+                menu = self.settings_menu(menu, *target, w, cx);
             }
             Popup::Add => {
                 item!("新建连接", "plus", |a, w, c| a.show(

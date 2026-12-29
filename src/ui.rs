@@ -238,7 +238,7 @@ enum Modal {
 enum Popup {
     Connection,
     Mcp,
-    Settings,
+    Settings(Option<&'static str>),
     Themes,
     Add,
     Files,
@@ -506,6 +506,7 @@ mod mcp_settings;
 mod motion;
 use mcp::Launch;
 mod panels;
+mod settings;
 mod tasks;
 mod theme_picker;
 mod views;

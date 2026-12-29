@@ -331,7 +331,7 @@ impl Rusth {
                 )
             })
             .child(
-                self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings)
+                self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings(None))
                     .h(button_height)
                     .mr(px(20.)),
             )
@@ -483,7 +483,9 @@ impl Rusth {
         if self.popup.is_some() {
             if key == "escape" {
                 self.popup = match self.popup {
-                    Some((Popup::Themes, target)) => Some((Popup::Settings, target)),
+                    Some((Popup::Themes | Popup::Settings(Some(_)), target)) => {
+                        Some((Popup::Settings(None), target))
+                    }
                     _ => None,
                 };
                 cx.notify()

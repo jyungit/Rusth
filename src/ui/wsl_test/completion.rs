@@ -6,6 +6,7 @@ pub(super) fn mouse(step: usize, w: &mut Window, c: &mut App) {
     use crate::ui::smoke::press;
     if matches!(step, 212 | 214 | 310 | 312 | 371 | 372) {
         press(w, c, "设置");
+        press(w, c, "自动补全");
         press(
             w,
             c,
