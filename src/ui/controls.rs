@@ -183,6 +183,7 @@ impl Rusth {
         let active = (mcp && self.prefs.mcp_enabled)
             || match &self.popup {
                 Some((open, MenuAnchor::Button(_))) => match (open, &kind) {
+                    (Popup::Themes, Popup::Settings) => true,
                     (Popup::Command(a), Popup::Command(b)) => a == b,
                     (Popup::Card(a), Popup::Card(b)) => a.id == b.id,
                     _ => std::mem::discriminant(open) == std::mem::discriminant(&kind),
@@ -833,7 +834,7 @@ impl Rusth {
         };
         let width = match kind {
             Popup::Connection => 300.,
-            Popup::Settings => 368.,
+            Popup::Settings | Popup::Themes => 368.,
             Popup::Add => 304.,
             Popup::Ancestors(_) => (self.sidebar_width(w) - 2. * panels::PATH_MARGIN).min(360.),
             Popup::Mcp => 344.,
@@ -993,6 +994,9 @@ impl Rusth {
                         .child(self.btn(cx, "权限设置", ButtonKind::Secondary, Self::show_mcp_settings)),
                     );
             }
+            Popup::Themes => {
+                menu = self.theme_picker(menu, *target, w, cx);
+            }
             Popup::Settings => {
                 menu = menu.child(
                     row()
@@ -1005,13 +1009,7 @@ impl Rusth {
                 const GAPS: [(&str, usize); 4] =
                     [("关闭", 0), ("留白", 3), ("渐淡", 1), ("实线", 2)];
                 menu = menu
-                    .child(self.setting(
-                        cx,
-                        "主题",
-                        theme::THEMES.iter().map(|&(name, _)| name),
-                        self.prefs.theme,
-                        |a, i| a.prefs.theme = i,
-                    ))
+                    .child(self.theme_setting(*target, w, cx))
                     .child(
                         self.setting(
                             cx,

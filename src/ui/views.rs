@@ -482,7 +482,10 @@ impl Rusth {
         let id = self.active;
         if self.popup.is_some() {
             if key == "escape" {
-                self.popup = None;
+                self.popup = match self.popup {
+                    Some((Popup::Themes, target)) => Some((Popup::Settings, target)),
+                    _ => None,
+                };
                 cx.notify()
             }
             cx.stop_propagation();

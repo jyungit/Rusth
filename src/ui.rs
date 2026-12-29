@@ -239,6 +239,7 @@ enum Popup {
     Connection,
     Mcp,
     Settings,
+    Themes,
     Add,
     Files,
     Ancestors(usize),
@@ -506,6 +507,7 @@ mod motion;
 use mcp::Launch;
 mod panels;
 mod tasks;
+mod theme_picker;
 mod views;
 
 #[cfg(feature = "smoke")]

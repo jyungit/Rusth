@@ -1,5 +1,6 @@
 use crate::input::InputColors;
 use gpui::WindowAppearance;
+use std::sync::LazyLock;
 
 // Settings store the index. Profiles written by released builds carry the old
 // 系统/深色/浅色/灰色 indices; prefs::load maps them to this order once.
@@ -11,14 +12,38 @@ pub(super) const THEMES: &[(&str, Palette)] = &[
     ("星云", NEBULA),
 ];
 
+// Only sort the picker. Existing settings refer to positions in THEMES.
+pub(super) static DISPLAY_ORDER: LazyLock<Vec<usize>> = LazyLock::new(|| {
+    let mut order: Vec<_> = (0..THEMES.len()).collect();
+    let brightness = |i: usize| luminance(THEMES[i].1.term);
+    order.sort_by(|&a, &b| brightness(a).total_cmp(&brightness(b)));
+    order
+});
+
+fn luminance(color: u32) -> f32 {
+    let channel = |shift: u32| {
+        let c = ((color >> shift) & 255) as f32 / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+pub(super) fn resolved_index(index: usize, appearance: WindowAppearance) -> usize {
+    if index < THEMES.len() {
+        return index;
+    }
+    match appearance {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => 1,
+        _ => 3,
+    }
+}
+
 pub(super) fn resolve(index: usize, appearance: WindowAppearance) -> Palette {
-    THEMES.get(index).map_or_else(
-        || match appearance {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => DARK,
-            _ => LIGHT,
-        },
-        |&(_, p)| p,
-    )
+    THEMES[resolved_index(index, appearance)].1
 }
 
 // Share one immutable palette between the UI, terminal drawing and OSC color queries.
@@ -435,18 +460,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interface_text_stays_legible_across_themes() {
-        fn luminance(color: u32) -> f32 {
-            let channel = |shift: u32| {
-                let c = ((color >> shift) & 255) as f32 / 255.;
-                if c <= 0.04045 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    fn picker_orders_terminal_backgrounds_from_dark_to_light() {
+        let mut indices = DISPLAY_ORDER.clone();
+        indices.sort_unstable();
+        assert_eq!(indices, (0..THEMES.len()).collect::<Vec<_>>());
+        for pair in DISPLAY_ORDER.windows(2) {
+            assert!(luminance(THEMES[pair[0]].1.term) <= luminance(THEMES[pair[1]].1.term));
         }
+    }
+
+    #[test]
+    fn interface_text_stays_legible_across_themes() {
         for &(name, p) in THEMES {
             for (text, bg) in [
                 (p.text, p.tab_bg),

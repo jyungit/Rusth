@@ -640,6 +640,12 @@ fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
     press(w, c, "网格视图");
     assert!(!Prefs::load(root).unwrap().library_list);
     press(w, c, "设置");
+    press(w, c, "选择主题");
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("library-themes.png"))
+        .unwrap();
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
     press(w, c, "简约");
     assert!(Prefs::load(root).unwrap().simple_icons);
     press(w, c, "留白");
@@ -1718,6 +1724,17 @@ impl Rusth {
                             w.draw(c).clear(c);
                         }
                         12 => {
+                            press(w, c, "选择主题");
+                            w.render_to_image().unwrap().save(path.join("light-themes.png")).unwrap();
+                            for row in theme::DISPLAY_ORDER.chunks(2) {
+                                let first = control(theme::THEMES[row[0]].0);
+                                assert_eq!(first.size, control("星云").size);
+                                if let [_, right] = row {
+                                    let second = control(theme::THEMES[*right].0);
+                                    assert_eq!(first.top(), second.top());
+                                    assert!(first.right() < second.left());
+                                }
+                            }
                             press(w, c, "星云");
                             assert_eq!(Prefs::load(&path).unwrap().theme, 4);
                             w.draw(c).clear(c);
@@ -1730,6 +1747,7 @@ impl Rusth {
                             assert_eq!(Prefs::load(&path).unwrap().theme, 2);
                             w.draw(c).clear(c);
                             w.render_to_image().unwrap().save(path.join("gruvbox-settings.png")).unwrap();
+                            press(w, c, "返回设置");
                             press(w, c, "单击");
                             w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
                         }
