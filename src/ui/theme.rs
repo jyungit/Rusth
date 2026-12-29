@@ -8,6 +8,7 @@ pub(super) const THEMES: &[(&str, Palette)] = &[
     ("墨松", DARK),
     ("檀木", GRUVBOX_DARK),
     ("晨山", LIGHT),
+    ("星云", NEBULA),
 ];
 
 pub(super) fn resolve(index: usize, appearance: WindowAppearance) -> Palette {
@@ -351,6 +352,84 @@ pub const MIDNIGHT: Palette = &Colors {
     },
 };
 
+const NEBULA_BACKGROUND: u32 = 0x121314;
+const NEBULA_FRAME: u32 = 0x191a1b;
+const NEBULA_SURFACE: u32 = 0x202122;
+const NEBULA_ACCENT: u32 = 0x297aa0;
+const NEBULA_CYAN: u32 = 0x89b6b2;
+const NEBULA_SWITCH: SwitchColors = SwitchColors {
+    track: NEBULA_BACKGROUND,
+    selected: 0x244456,
+};
+pub const NEBULA: Palette = &Colors {
+    term: NEBULA_BACKGROUND,
+    fg: 0xd6d9dc,
+    bright_fg: 0xf1f4f6,
+    dim_fg: 0x93999f,
+    ansi: [
+        NEBULA_BACKGROUND,
+        0xff8585,
+        0x8bdba0,
+        0xf0c674,
+        0x83aff7,
+        0xa69bc7,
+        NEBULA_CYAN,
+        0xd6d9dc,
+        0x788089,
+        0xffa5a5,
+        0xabedbd,
+        0xffdf97,
+        0xa6caff,
+        0xc3b9df,
+        0xa5d1cb,
+        0xf1f4f6,
+    ],
+    dim_ansi: Some([
+        0x393c3f, 0xb76464, 0x679f76, 0xae9057, 0x6281b4, 0x81799a, 0x698c89, 0x93999f,
+    ]),
+    divider: 0x2d3033,
+    accent: NEBULA_ACCENT,
+    selection_opacity: 0x66 as f32 / 255.,
+    accent_hover: 0x246e91,
+    bg: NEBULA_BACKGROUND,
+    bar: NEBULA_FRAME,
+    bar_text: 0xe3e6e9,
+    logo_prompt: NEBULA_ACCENT,
+    tab_bg: 0x213642,
+    tab_hover: 0x2a2c2e,
+    tab_accent: NEBULA_ACCENT,
+    sidebar_bg: NEBULA_FRAME,
+    sidebar_switch: NEBULA_SWITCH,
+    settings_switch: NEBULA_SWITCH,
+    surface: NEBULA_SURFACE,
+    raised: 0x2d3033,
+    popup: NEBULA_SURFACE,
+    field: NEBULA_BACKGROUND,
+    online: NEBULA_CYAN,
+    hover: 0x2d3033,
+    selected: 0x203e4c,
+    line: 0x383b3e,
+    edge: 0x646b71,
+    text: 0xe3e6e9,
+    dim: 0xb7bec5,
+    quiet: 0x9ca4ac,
+    bad: 0xff8585,
+    warn: 0xf0c674,
+    info: NEBULA_CYAN,
+    soft: 0x1c2c34,
+    ink: 0xffffff,
+    danger_ink: NEBULA_BACKGROUND,
+    folder: NEBULA_CYAN,
+    image: 0xa69bc7,
+    filename: 0xd6d9dc,
+    overlay: 0x08090ab5,
+    input: InputColors {
+        cursor: NEBULA_ACCENT,
+        selection: (NEBULA_ACCENT << 8) | 0x66,
+        placeholder: 0x93999f,
+    },
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +484,7 @@ mod tests {
             assert_eq!(resolve(1, appearance).term, DARK.term);
             assert_eq!(resolve(2, appearance).term, GRUVBOX_DARK.term);
             assert_eq!(resolve(3, appearance).term, LIGHT.term);
+            assert_eq!(resolve(4, appearance).term, NEBULA.term);
             assert_eq!(resolve(usize::MAX, appearance).term, system.term);
         }
     }

@@ -1718,7 +1718,10 @@ impl Rusth {
                             w.draw(c).clear(c);
                         }
                         12 => {
-                            // Theme order: Midnight, Dark Pine, Sandalwood, Morning Mountain.
+                            press(w, c, "星云");
+                            assert_eq!(Prefs::load(&path).unwrap().theme, 4);
+                            w.draw(c).clear(c);
+                            w.render_to_image().unwrap().save(path.join("nebula-settings.png")).unwrap();
                             press(w, c, "墨松");
                             assert_eq!(Prefs::load(&path).unwrap().theme, 1);
                             w.draw(c).clear(c);
