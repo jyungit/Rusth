@@ -888,29 +888,6 @@ impl Rusth {
                                 .gap(px(7.))
                                 .child(dot(color).size(px(6.)))
                                 .child(label(state, 14., p.text).font_weight(FontWeight::SEMIBOLD))
-                                .when(t.term.online, |r| {
-                                    r.child(
-                                        action(cx, "断开当前会话", move |a, w, c| {
-                                            if a.current()
-                                                .is_some_and(|t| t.id == id && t.term.online)
-                                            {
-                                                a.request_close(id, w, c)
-                                            }
-                                        })
-                                        .aria_label("断开当前会话")
-                                        .h(px(24.))
-                                        .px(px(8.))
-                                        .rounded(px(6.))
-                                        .text_size(px(12.))
-                                        .text_color(rgb(p.dim))
-                                        .bg(Hsla::from(rgb(p.text)).opacity(0.06))
-                                        .hover(move |s| {
-                                            s.bg(Hsla::from(rgb(p.bad)).opacity(0.12))
-                                                .text_color(rgb(p.bad))
-                                        })
-                                        .child("断开"),
-                                    )
-                                })
                                 .child(spacer())
                                 .child(
                                     self.ib(cx, "关闭连接详情", "x", false, |a, _, _| {

@@ -414,7 +414,7 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
     w.simulate_mouse_move(position, c);
     w.draw(c).clear(c);
     assert!(view.read(c).popup.is_none(), "hover must not open details");
-    for close in ["escape", "button", "outside", "close", "disconnect"] {
+    for close in ["escape", "button", "outside", "close"] {
         press(w, c, "ssh-latency");
         assert!(matches!(
             view.read(c).popup,
@@ -431,25 +431,22 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
             }
             "button" => press(w, c, "ssh-latency"),
             "outside" => click(w, c, 200., 300., MouseButton::Left, 1),
-            "disconnect" => {
-                let id = view.read(c).active;
-                let disconnect = control("断开当前会话");
-                assert!(disconnect.right() < control("关闭连接详情").left());
-                w.simulate_mouse_move(disconnect.center(), c);
-                w.draw(c).clear(c);
-                w.render_to_image()
-                    .unwrap()
-                    .save(root.join("disconnect-hover.png"))
-                    .unwrap();
-                press(w, c, "断开当前会话");
-                assert!(matches!(view.read(c).modal, Some(Modal::Close(tab)) if tab == id));
-                w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
-                assert!(view.read(c).modal.is_none());
-                assert!(view.read(c).get(id).unwrap().term.online);
-            }
             _ => press(w, c, "关闭连接详情"),
         }
         assert!(view.read(c).popup.is_none(), "cannot close via {close}");
+        assert!(view.read(c).modal.is_none());
+    }
+    let id = view.read(c).active;
+    for shortcut in [false, true] {
+        if shortcut {
+            w.dispatch_keystroke(Keystroke::parse("ctrl-w").unwrap(), c);
+        } else {
+            press(w, c, "关闭标签页");
+        }
+        assert!(matches!(view.read(c).modal, Some(Modal::Close(tab)) if tab == id));
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+        assert!(view.read(c).modal.is_none());
+        assert!(view.read(c).get(id).unwrap().term.online);
     }
     // When the terminal needs the space, the badge must disappear entirely.
     for (bytes, visible) in [
@@ -486,10 +483,7 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
             CONTROLS.with_borrow(|targets| targets.contains_key("ssh-latency")),
             online
         );
-        assert_eq!(
-            CONTROLS.with_borrow(|targets| targets.contains_key("断开当前会话")),
-            online
-        );
+        assert!(CONTROLS.with_borrow(|targets| !targets.contains_key("断开当前会话")));
     }
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
 }
