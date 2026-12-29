@@ -36,11 +36,11 @@ impl Peers {
         });
     }
 
-    fn owner(&self, pipe: Uuid) -> Uuid {
+    fn owner(&self, pipe: Uuid) -> Option<Uuid> {
         self.0
             .iter()
-            .find(|b| b.pipe == pipe)
-            .map_or(pipe, |b| b.owner)
+            .find(|b| b.pipe == pipe && b.detached_until.is_none())
+            .map(|b| b.owner)
     }
 
     pub(super) fn disconnected(&self, owner: Uuid) -> bool {
@@ -210,7 +210,7 @@ impl Rusth {
     pub(super) fn agent_event(
         &mut self,
         server: Uuid,
-        client: Uuid,
+        pipe: Uuid,
         event: Event,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -218,15 +218,15 @@ impl Rusth {
         if self.mcp.as_ref().is_none_or(|s| s.id != server) {
             return;
         }
-        let pipe = client;
-        let client = self.peers.owner(pipe);
-        match event {
-            Event::Identified(peer) => self.peers.identify(pipe, peer),
-            Event::ListenerFailed => {
+        match (event, self.peers.owner(pipe)) {
+            (Event::Identified(peer), _) => self.peers.identify(pipe, peer),
+            (Event::ListenerFailed, _) => {
                 self.toggle_mcp(cx);
                 self.error("MCP 服务器意外停止，请重新启用");
             }
-            Event::Disconnected => {
+            // Ignore unidentified pipes and stale events after a reconnect.
+            (_, None) => (),
+            (Event::Disconnected, Some(client)) => {
                 let active = self.sessions.iter().find(|t| {
                     t.agent.as_ref().is_some_and(|a| {
                         matches!(a.control, Control::Active | Control::Paused)
@@ -238,7 +238,7 @@ impl Rusth {
                     self.revoke_client(client, w, cx);
                 }
             }
-            Event::Request(Request::File { transfer }, reply) => {
+            (Event::Request(Request::File { transfer }, reply), Some(client)) => {
                 if reply.is_closed() {
                     return;
                 }
@@ -272,7 +272,7 @@ impl Rusth {
                     let _ = reply.send(json!({"error":"请先获得 Agent 终端授权"}));
                 }
             }
-            Event::Request(req, reply) => {
+            (Event::Request(req, reply), Some(client)) => {
                 if !reply.is_closed() {
                     let response = self.agent_request(client, req, w, cx);
                     let _ = reply.send(response);
@@ -871,9 +871,11 @@ mod tests {
             signer: Some([2; 32]),
         };
         let pipe = Uuid::new_v4();
+        assert_eq!(peers.owner(pipe), None);
         peers.identify(pipe, identity);
-        let owner = peers.owner(pipe);
+        let owner = peers.owner(pipe).unwrap();
         assert!(peers.detach(owner, Some(Duration::from_secs(30))));
+        assert_eq!(peers.owner(pipe), None);
         for other in [
             Peer {
                 session: [3; 32],
@@ -890,17 +892,17 @@ mod tests {
         ] {
             let next = Uuid::new_v4();
             peers.identify(next, other);
-            assert_ne!(peers.owner(next), owner);
+            assert_ne!(peers.owner(next).unwrap(), owner);
         }
         let next = Uuid::new_v4();
         peers.identify(next, identity);
-        assert_eq!(peers.owner(next), owner);
-        assert_ne!(peers.owner(pipe), owner);
+        assert_eq!(peers.owner(next), Some(owner));
+        assert_eq!(peers.owner(pipe), None);
         assert!(!peers.disconnected(owner));
         peers.0[0].detached_until = Some(Instant::now());
         let late = Uuid::new_v4();
         peers.identify(late, identity);
-        assert_ne!(peers.owner(late), owner);
+        assert_ne!(peers.owner(late).unwrap(), owner);
     }
 
     #[test]
@@ -955,6 +957,24 @@ mod tests {
             encoding: crate::agent_ipc::Encoding::Utf8,
             overwrite: true,
         };
+        let inline_new = FileRequest::RusthUploadFile {
+            path: "/tmp/new".into(),
+            content: "new".into(),
+            encoding: crate::agent_ipc::Encoding::Utf8,
+            overwrite: false,
+        };
+        // Only access to local paths and remote overwrites need a second prompt.
+        assert!(matches!(
+            file_permission(
+                &inline_new,
+                &tab,
+                &agent,
+                &McpSettings::default(),
+                client,
+                false
+            ),
+            (Approval::Direct, None)
+        ));
         for request in [&upload, &directory, &download, &overwrite] {
             assert!(request.validate());
             assert!(matches!(

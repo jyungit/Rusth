@@ -443,10 +443,17 @@ impl AppState {
                         r.file_count
                     )));
                 }
-                format!("已上传 {} 个文件", r.file_count)
+                if r.skipped > 0 {
+                    format!(
+                        "已上传 {} 个文件，跳过 {} 个 Windows 设备名条目",
+                        r.file_count, r.skipped
+                    )
+                } else {
+                    format!("已上传 {} 个文件", r.file_count)
+                }
             }
             Job::Download(items) => {
-                let r = sftp::download_batch_cancellable(s, &items, &cancel, move |p| {
+                let r = sftp::download_batch_with_summary(s, &items, &cancel, move |p| {
                     let (text, value) = transfer_status(
                         "下载",
                         p.file_index,
@@ -457,13 +464,14 @@ impl AppState {
                     );
                     progress(text, value)
                 })
-                .await;
-                if matches!(r, Err(CoreError::Cancelled)) {
-                    return Ok(Completion::Cancelled(
-                        "已取消下载，已完成的文件保留在本地".into(),
-                    ));
+                .await?;
+                if r.cancelled {
+                    return Ok(Completion::Cancelled(format!(
+                        "已取消，已下载 {} 个文件",
+                        r.file_count
+                    )));
                 }
-                format!("已下载 {} 个文件", r?.file_count)
+                format!("已下载 {} 个文件", r.file_count)
             }
             Job::Drag(hwnd, entry) => {
                 let ok = virtual_drag::start(

@@ -3,7 +3,7 @@ use base64::Engine;
 use russh::keys::PublicKeyOrCertificate;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,11 +36,7 @@ impl KnownHosts {
 
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
-        let keys = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<HostKeyFile>(&bytes)?.0,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-            Err(error) => return Err(error.into()),
-        };
+        let keys = Self::read_keys(&path)?;
         Ok(Self {
             path,
             keys: Mutex::new(keys),
@@ -48,6 +44,14 @@ impl KnownHosts {
             observed: Mutex::new(None),
             status: Mutex::new(None),
         })
+    }
+
+    fn read_keys(path: &Path) -> Result<HashMap<String, String>> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice::<HostKeyFile>(&bytes)?.0),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn approving_host_key(mut self, fingerprint: Option<String>) -> Self {
@@ -101,59 +105,46 @@ impl KnownHosts {
             old_fingerprint,
         };
         *self.observed.lock().unwrap() = Some(info);
-        let accepted = match saved {
-            Some(saved) if saved == format!("{algorithm} {fingerprint}") => {
-                *self.status.lock().unwrap() = Some(HostKeyStatus::Accepted);
-                true
+        let value = format!("{algorithm} {fingerprint}");
+        if saved.as_ref() != Some(&value) {
+            if self.approved_fingerprint.as_deref() != Some(&fingerprint) {
+                *self.status.lock().unwrap() =
+                    Some(if saved.is_some() || self.approved_fingerprint.is_some() {
+                        HostKeyStatus::Changed
+                    } else {
+                        HostKeyStatus::Unknown
+                    });
+                return Ok(false);
             }
-            Some(_) => {
-                let approved = self.approved_fingerprint.as_deref() == Some(&fingerprint);
-                *self.status.lock().unwrap() = Some(if approved {
-                    HostKeyStatus::Accepted
-                } else {
-                    HostKeyStatus::Changed
-                });
-                if !approved {
-                    return Ok(false);
-                }
-                if let Err(error) = self.remember(&id, &format!("{algorithm} {fingerprint}")) {
-                    eprintln!("无法保存 SSH 主机密钥：{error}");
-                    return Ok(false);
-                }
-                true
-            }
-            None => {
-                let approved = self.approved_fingerprint.as_deref() == Some(&fingerprint);
-                *self.status.lock().unwrap() = Some(if approved {
-                    HostKeyStatus::Accepted
-                } else if self.approved_fingerprint.is_some() {
-                    HostKeyStatus::Changed
-                } else {
-                    HostKeyStatus::Unknown
-                });
-                if !approved {
-                    return Ok(false);
-                }
-                if let Err(error) = self.remember(&id, &format!("{algorithm} {fingerprint}")) {
-                    eprintln!("无法保存 SSH 主机密钥：{error}");
-                    return Ok(false);
-                }
-                true
-            }
-        };
-        Ok(accepted)
+            self.remember(&id, saved.as_deref(), &value)
+                .map_err(|error| CoreError::Channel(format!("无法保存 SSH 主机密钥：{error}")))?;
+        }
+        *self.status.lock().unwrap() = Some(HostKeyStatus::Accepted);
+        Ok(true)
     }
 
-    fn remember(&self, id: &str, value: &str) -> Result<()> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
+    fn remember(&self, id: &str, previous: Option<&str>, value: &str) -> Result<()> {
+        // The desktop holds the profile lock. Concurrent logins in this process
+        // still have independent snapshots, so serialize the entire read/merge/write.
+        static WRITE: Mutex<()> = Mutex::new(());
+        let _writer = WRITE.lock().unwrap();
+        let mut latest = Self::read_keys(&self.path)?;
+        let current = latest.get(id).map(String::as_str);
+        if current != Some(value) {
+            if current != previous {
+                return Err(CoreError::Channel(
+                    "此主机的指纹记录已更改，请重新连接并核对".into(),
+                ));
+            }
+            if let Some(parent) = self.path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            latest.insert(id.into(), value.into());
+            let temporary = self.path.with_extension("json.tmp");
+            std::fs::write(&temporary, serde_json::to_vec(&latest)?)?;
+            std::fs::rename(temporary, &self.path)?;
         }
-        let mut updated = HostKeyFile(self.keys.lock().unwrap().clone());
-        updated.0.insert(id.into(), value.into());
-        let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec(&updated)?)?;
-        std::fs::rename(temporary, &self.path)?;
-        self.keys.lock().unwrap().insert(id.into(), value.into());
+        *self.keys.lock().unwrap() = latest;
         Ok(())
     }
 }
@@ -169,6 +160,21 @@ pub fn host_id(host: &str, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_host_approvals_merge_and_reject_stale_replacements() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts.json");
+        let a = KnownHosts::open(&path).unwrap();
+        let b = KnownHosts::open(&path).unwrap();
+        let stale = KnownHosts::open(&path).unwrap();
+        a.remember("a:22", None, "key-a").unwrap();
+        b.remember("b:22", None, "key-b").unwrap();
+        assert!(stale.remember("a:22", None, "other").is_err());
+        let saved = KnownHosts::read_keys(&path).unwrap();
+        assert_eq!(saved["a:22"], "key-a");
+        assert_eq!(saved["b:22"], "key-b");
+    }
 
     #[test]
     fn changed_host_key_requires_exact_fingerprint_approval() {
@@ -312,6 +318,7 @@ pub struct SshSession {
     pub sftp: Arc<russh_sftp::client::SftpSession>,
     pub host_fingerprint: String,
     input: tokio::sync::mpsc::Sender<TerminalCommand>,
+    close_watcher: tokio::task::AbortHandle,
 }
 
 /// Explicit, read-only lookups. No interactive command line or fragment is
@@ -420,6 +427,7 @@ async fn authenticate_with_identities(
     skip_unloadable: bool,
 ) -> Result<bool> {
     let hash = session.best_supported_rsa_hash().await?.flatten();
+    let mut attempted = false;
     let mut load_error: Option<CoreError> = None;
     for path in paths {
         let key = match russh::keys::load_secret_key(path, passphrase) {
@@ -432,6 +440,7 @@ async fn authenticate_with_identities(
                 continue;
             }
         };
+        attempted = true;
         let outcome = session
             .authenticate_publickey(
                 username,
@@ -442,10 +451,10 @@ async fn authenticate_with_identities(
             return Ok(true);
         }
     }
-    match load_error {
-        Some(error) => Err(error),
-        None => Ok(false),
+    if let Some(error) = load_error.filter(|_| !attempted) {
+        return Err(error);
     }
+    Ok(false)
 }
 
 impl SshSession {
@@ -558,17 +567,6 @@ impl SshSession {
         });
 
         let handle = Arc::new(session);
-        let watch_handle = handle.clone();
-        let watch_hook = event_hook.clone();
-        tokio::spawn(async move {
-            while !watch_handle.is_closed() {
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            }
-            (watch_hook)(SessionEvent::Error {
-                message: "SSH 连接已关闭".into(),
-            });
-        });
-
         let mut channel = handle.channel_open_session().await?;
         *terminal_channel.lock().unwrap() = Some(channel.id());
         channel
@@ -632,8 +630,20 @@ impl SshSession {
             stage: ConnectionStage::SessionReady,
         });
 
+        let watch_handle = handle.clone();
+        let close_watcher = tokio::spawn(async move {
+            while !watch_handle.is_closed() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            (event_hook)(SessionEvent::Error {
+                message: "SSH 连接已关闭".into(),
+            });
+        })
+        .abort_handle();
+
         Ok(Self {
             handle,
+            close_watcher,
             sftp,
             host_fingerprint: known_hosts.observed().fingerprint,
             input,
@@ -775,6 +785,7 @@ impl SshSession {
     }
 
     pub async fn disconnect(&self) -> Result<()> {
+        self.close_watcher.abort();
         self.handle
             .disconnect(
                 russh::Disconnect::ByApplication,

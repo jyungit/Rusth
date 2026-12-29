@@ -91,10 +91,28 @@ fn click_modified(
     );
 }
 
+fn identify_test_bridge(a: &mut Rusth, w: &mut Window, c: &mut Context<Rusth>) -> uuid::Uuid {
+    let pipe = uuid::Uuid::new_v4();
+    let mut session = [0; 32];
+    session[..16].copy_from_slice(pipe.as_bytes());
+    let peer = crate::agent::Peer {
+        session,
+        signer: None,
+    };
+    a.agent_event(
+        a.mcp.as_ref().unwrap().id,
+        pipe,
+        crate::agent::Event::Identified(peer),
+        w,
+        c,
+    );
+    pipe
+}
+
 fn check_fuzzy_access(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
     use crate::{agent::Event, agent_ipc::Request};
-    let client = uuid::Uuid::new_v4();
     view.update(c, |a, c| {
+        let client = identify_test_bridge(a, w, c);
         let mut other = a.connections[0].clone();
         other.id = uuid::Uuid::new_v4().to_string();
         other.host = "192.0.2.140".into();
@@ -195,10 +213,11 @@ fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
         };
         let parent = a.sessions[0].id;
         a.open_agent(parent, w, c);
+        let client = identify_test_bridge(a, w, c);
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         a.agent_event(
             a.mcp.as_ref().unwrap().id,
-            uuid::Uuid::new_v4(),
+            client,
             Event::Request(Request::Connect, tx),
             w,
             c,

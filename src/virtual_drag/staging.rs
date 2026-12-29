@@ -72,6 +72,7 @@ impl Staging {
     ) -> Result<Vec<(PathBuf, RemoteEntry)>, String> {
         let mut total = 0u64;
         let mut plan = Vec::new();
+        let mut ancestors = Vec::new();
         let mut pending = vec![(PathBuf::new(), root_entry.clone())];
         while let Some((relative, entry)) = pending.pop() {
             tokio::task::consume_budget().await;
@@ -93,6 +94,12 @@ impl Staging {
                     if !metadata.file_type().is_dir() {
                         return Err(format!("{} 已不再是普通目录，请刷新后重试", entry.path));
                     }
+                    // The stack visits subtrees depth first. Drop completed siblings.
+                    ancestors.truncate(relative.components().count());
+                    let target = sftp::download_directory_target(session, &entry.path, &ancestors)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    ancestors.push(target);
                     // read_dir closes its SFTP handle at the end of the listing.
                     // Let the in-flight listing close it even if this drag is cancelled.
                     let reader = session.clone();
