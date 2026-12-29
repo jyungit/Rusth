@@ -9,7 +9,7 @@ publish = false
 description = "SSH, SFTP, host verification and connection storage for Rusth"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 dirs = "7"
 russh = { version = "0.65", default-features = false, features = ["flate2", "ring", "rsa"] }
 russh-sftp = { workspace = true }
