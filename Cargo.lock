@@ -5328,7 +5328,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "async-channel",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "dirs 7.0.0",
  "embed-resource",
@@ -5357,7 +5357,7 @@ dependencies = [
 name = "rusth-core"
 version = "0.3.17"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "dirs 7.0.0",
  "env_logger",
