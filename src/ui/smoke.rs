@@ -424,6 +424,89 @@ fn check_update_states(
     w.draw(c).clear(c);
 }
 
+fn check_badge_scroll(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    // Use a disconnected writer so synthetic scrollback never reaches the test server.
+    let original = view.update(c, |a, c| {
+        let mut term = Terminal::new();
+        term.online = true;
+        c.notify();
+        std::mem::replace(a.terminal().unwrap(), term)
+    });
+    for minimap in [false, true] {
+        w.draw(c).clear(c);
+        view.update(c, |a, c| {
+            let t = &mut a
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == a.active)
+                .unwrap()
+                .term;
+            if minimap {
+                t.write(b"$ ", &a.prefs, a.p);
+                for _ in 0..3 {
+                    t.input("ls\r");
+                    t.write(b"ls\r\nfile\r\n$ ", &a.prefs, a.p);
+                }
+            }
+            let (cols, rows) = t.size();
+            let lines = format!("{}\r\n", "X".repeat(cols as usize)).repeat(rows as usize + 10);
+            t.write(lines.as_bytes(), &a.prefs, a.p);
+            assert_eq!(t.markers.len() > 2, minimap);
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        w.draw(c).clear(c);
+        let badge = control("ssh-latency");
+        let expected = view.update(c, |a, _| {
+            let t = a.terminal().unwrap();
+            t.scroll(3);
+            assert!(t.scrolled());
+            let expected = t.scroll_info();
+            t.follow();
+            expected
+        });
+        for position in [
+            point(badge.left() + px(10.), badge.center().y),
+            badge.center(),
+            point(badge.right() - px(3.), badge.top() + px(3.)),
+            point(badge.right() - px(12.), badge.center().y),
+        ] {
+            w.simulate_mouse_move(position, c);
+            w.draw(c).clear(c);
+            w.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Lines(point(0., 3.)),
+                    ..Default::default()
+                }),
+                c,
+            );
+            view.update(c, |a, c| {
+                let t = a.terminal().unwrap();
+                assert_eq!(
+                    t.scroll_info(),
+                    expected,
+                    "at {position:?}, minimap={minimap}"
+                );
+                t.follow();
+                c.notify();
+            });
+        }
+        if !minimap {
+            w.draw(c).clear(c);
+            w.render_to_image()
+                .unwrap()
+                .save(root.join("badge-output.png"))
+                .unwrap();
+        }
+    }
+    view.update(c, |a, c| {
+        *a.terminal().unwrap() = original;
+        c.notify();
+    });
+    w.draw(c).clear(c);
+}
+
 fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
     let badge = control("ssh-latency");
     let term = &view.read(c).current().unwrap().term;
@@ -467,7 +550,7 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         assert!(view.read(c).modal.is_none());
         assert!(view.read(c).get(id).unwrap().term.online);
     }
-    // The badge yields only to the cursor and full-screen programs.
+    // Check the cursor and alternate screen independently of ordinary output.
     for (bytes, visible) in [
         ("\x1b7\x1b[1;999H", false),
         ("\x1b8", true),
@@ -505,6 +588,7 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         assert!(CONTROLS.with_borrow(|targets| !targets.contains_key("断开当前会话")));
     }
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    check_badge_scroll(view, w, c, root);
 }
 
 // Extra hosts exist only in the view. The fixture never writes their credentials,
@@ -910,6 +994,7 @@ fn check_tab_hover(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
 }
 
 fn check_tab_scroll(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    let original_width = view.read(c).prefs.sidebar_width();
     let names = view.update(c, |a, c| {
         let names = a
             .sessions
@@ -924,20 +1009,35 @@ fn check_tab_scroll(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
         a.select(a.sessions[1].id, w, c);
         names
     });
-    for index in [1, 0] {
-        if index == 0 {
-            view.update(c, |a, c| a.select(a.sessions[0].id, w, c));
-        }
+    // Widen the sidebar without selecting the second tab again.
+    for (index, width) in [
+        (1, 288.),
+        (1, 480.),
+        (1, 535.),
+        (1, original_width),
+        (0, original_width),
+    ] {
+        view.update(c, |a, c| {
+            a.prefs.resize_sidebar(width);
+            if index == 0 {
+                a.select(a.sessions[0].id, w, c);
+            }
+            c.notify();
+        });
         w.draw(c).clear(c);
         let tabs = &view.read(c).tab_scroll;
         let active = tabs.bounds_for_item(index).unwrap() + tabs.offset();
         assert!(tabs.max_offset().x > px(0.));
         assert!(active.left() >= tabs.bounds().left() - px(0.1));
         assert!(active.right() <= tabs.bounds().right() + px(0.1));
-        w.render_to_image()
-            .unwrap()
-            .save(root.join(format!("tabs-scroll-{index}.png")))
-            .unwrap();
+        if width == original_width || width == 480. {
+            let name = if width == 480. {
+                "tabs-resized.png".into()
+            } else {
+                format!("tabs-scroll-{index}.png")
+            };
+            w.render_to_image().unwrap().save(root.join(name)).unwrap();
+        }
     }
     view.update(c, |a, c| {
         for (s, name) in a.sessions.iter_mut().zip(names) {

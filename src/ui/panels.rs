@@ -177,6 +177,29 @@ impl Rusth {
             .sidebar_width()
             .min(f32::from(w.viewport_size().width) * 0.56)
     }
+    fn scroll_terminal(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.terminal() else { return };
+        let n = t.wheel_lines(e);
+        if n == 0 {
+            return;
+        }
+        if !t.mouse(
+            e.position,
+            if n > 0 { 64 } else { 65 },
+            false,
+            e.modifiers.shift,
+        ) {
+            if t.alt() {
+                t.raw(
+                    if n > 0 { "\x1b[A" } else { "\x1b[B" }
+                        .repeat(n.unsigned_abs().min(16) as usize),
+                )
+            } else {
+                t.scroll(n)
+            }
+        }
+        cx.notify()
+    }
     pub(super) fn workspace(&self, t: &Session, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         let id = t.id;
@@ -221,29 +244,7 @@ impl Rusth {
                     c.notify()
                 }),
             )
-            .on_scroll(cx.listener(|a, e: &ScrollEvent, _, c| {
-                if let Some(t) = a.terminal() {
-                    let n = t.wheel_lines(e);
-                    if n != 0 {
-                        if !t.mouse(
-                            e.position,
-                            if n > 0 { 64 } else { 65 },
-                            false,
-                            e.modifiers.shift,
-                        ) {
-                            if t.alt() {
-                                t.raw(
-                                    if n > 0 { "\x1b[A" } else { "\x1b[B" }
-                                        .repeat(n.unsigned_abs().min(16) as usize),
-                                )
-                            } else {
-                                t.scroll(n)
-                            }
-                        }
-                        c.notify()
-                    }
-                }
-            }));
+            .on_scroll(cx.listener(Self::scroll_terminal));
         surface = surface.child(
             canvas(
                 |_, _, _| (),
@@ -257,8 +258,7 @@ impl Rusth {
                         if let Some(t) = a.sessions.iter_mut().find(|t| t.id == id) {
                             let resized = bounds != t.term.rect;
                             t.term.paint(bounds, &a.prefs, a.p, focused, w, c);
-                            if resized || (badge_allowed && show_badge != t.term.badge_clear())
-                            {
+                            if resized || (badge_allowed && show_badge != t.term.badge_clear()) {
                                 c.notify();
                             }
                         }
@@ -409,12 +409,15 @@ impl Rusth {
             host = host.child(ticks)
         }
         if show_badge {
+            // Part of the badge sits outside the grid. Handle its whole hitbox
+            // here and block the grid underneath from scrolling a second time.
             host = host.child(
                 self.connection_badge(t, cx)
                     .absolute()
                     .top(px(8.))
                     .right(px(14.))
-                    .block_mouse_except_scroll(),
+                    .occlude()
+                    .on_scroll(cx.listener(Self::scroll_terminal)),
             );
         }
         if t.term.prediction.panel_open() {

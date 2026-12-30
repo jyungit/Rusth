@@ -1,6 +1,6 @@
 use super::*;
 
-const INSET: f32 = 6.;
+pub(super) const INSET: f32 = 6.;
 const GAP: f32 = 2. * INSET + 1.;
 
 impl blocks::Outcome {

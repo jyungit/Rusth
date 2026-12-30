@@ -197,6 +197,7 @@ impl Terminal {
     /// prediction, a selection, a result divider, or a full-screen program.
     /// The badge floats 6 px above this viewport and reaches 18 px into it.
     pub fn badge_clear(&self) -> bool {
+        const BOTTOM: f32 = 18.;
         if self.alt() || self.rect.size.width < px(120.) {
             return false;
         }
@@ -206,17 +207,19 @@ impl Terminal {
         let start = columns.saturating_sub((94. / self.cw).ceil() as usize + 1);
         for row in self.layout.first.max(grid.topmost_line().0)..=grid.bottommost_line().0 {
             let dy = self.layout.divider_y(row);
-            if dy >= 18. {
+            // The result label starts above the rule. As in paint_dividers,
+            // skip a divider entirely when its rule is above the viewport.
+            if dy - layout::INSET >= BOTTOM {
                 break;
             }
-            if dy >= -6. && self.layout.dividers.binary_search(&row).is_ok() {
+            if dy >= 0.
+                && self.layout.dividers.binary_search(&row).is_ok()
+                && (dy < BOTTOM || self.outcome_at(row).is_some_and(|r| r.status.is_some()))
+            {
                 return false;
             }
             let y = self.layout.row_y(row);
-            if y >= 18. {
-                continue;
-            }
-            if y + self.lh <= -6. {
+            if y >= BOTTOM || y + self.lh <= 0. {
                 continue;
             }
             let line = Line(row);
@@ -1042,6 +1045,22 @@ mod tests {
         assert!(t.alt() && !t.badge_clear());
         feed(&mut t, "\x1b[?1049l");
         assert!(t.badge_clear());
+    }
+
+    #[test]
+    fn badge_avoids_result_text_above_the_divider() {
+        let mut t = session();
+        t.lh = 22.;
+        t.rect.size = gpui::size(gpui::px(700.), gpui::px(663.));
+        // Fill the last row to push the result up to the bottom of the badge.
+        feed(&mut t, "\x1b]133;A\x07$ \x1b]133;B\x07true\r\n\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07\x1b[30;1H");
+        assert_eq!(t.outcome_at(1).unwrap().status, Some(0));
+        for (height, dy, clear) in [(663., 18., false), (668., 23., false), (669., 24., true)] {
+            t.rect.size.height = gpui::px(height);
+            t.update_layout(true);
+            assert_eq!(t.layout.divider_y(1), dy);
+            assert_eq!(t.badge_clear(), clear, "divider at {dy}");
+        }
     }
 
     #[test]

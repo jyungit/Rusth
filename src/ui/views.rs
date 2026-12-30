@@ -151,7 +151,7 @@ impl Rusth {
             w.focus(&self.focus, cx)
         }
     }
-    fn title(&self, w: &Window, cx: &Context<Self>) -> Div {
+    fn title(&mut self, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         // Snap both insets alike, even when a control spans an odd number of device pixels.
         let content_height = w.pixel_snap(px(TITLE_BAR_HEIGHT));
@@ -227,6 +227,9 @@ impl Rusth {
             486.
         };
         let strip_width = (w.viewport_size().width - px(reserved)).max(px(120.));
+        // Reveal the selected tab after a resize without undoing manual scrolling on repaint.
+        let resized = self.tab_strip_width != strip_width;
+        self.tab_strip_width = strip_width;
         let corner_overhang = radius - half_gap;
         // Allow room for both corners, padding, two gaps, the dot and close button.
         let name_width = (strip_width - radius * 2. - px(24. + 16. + 6. + 18.)).min(px(180.));
@@ -238,6 +241,9 @@ impl Rusth {
             .overflow_x_scroll();
         for (index, s) in self.sessions.iter().enumerate() {
             let id = s.id;
+            if resized && id == self.active {
+                self.tab_scroll.scroll_to_item(index);
+            }
             let n = self.sessions[..index]
                 .iter()
                 .filter(|v| v.c.id == s.c.id && v.agent.is_none())
@@ -446,7 +452,8 @@ impl Rusth {
                 .gap(px(6.))
                 .px(px(5.))
                 .rounded(px(5.))
-                .hover(move |s| s.bg(Hsla::from(rgb(p.hover)).opacity(0.35)))
+                .bg(rgb(p.term).alpha(0.92))
+                .hover(move |s| s.bg(rgb(p.hover)))
                 .child(signal)
                 .child(
                     label(value.to_owned(), 12., p.quiet)
