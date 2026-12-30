@@ -464,12 +464,11 @@ fn prepare_root(root: &Path) {
 
 async fn serve(root: PathBuf, listener: TcpListener) -> u16 {
     let port = listener.local_addr().unwrap().port();
-    let config = Arc::new(russh::server::Config {
-        auth_rejection_time: Duration::from_secs(1),
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        keys: vec![PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap()],
-        ..Default::default()
-    });
+    let mut config = russh::server::Config::default();
+    config.auth_rejection_time = Duration::from_secs(1);
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    config.keys = vec![PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap()];
+    let config = Arc::new(config);
     let mut server = TestServer { root };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
