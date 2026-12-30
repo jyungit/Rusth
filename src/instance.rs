@@ -32,7 +32,7 @@ pub fn acquire(dir: &Path) -> anyhow::Result<Option<(File, HSTRING)>> {
             .to_lowercase()
             .as_bytes(),
     );
-    let property = HSTRING::from(format!("Rusth.GPUI.{digest:x}"));
+    let property = HSTRING::from(format!("Rusth.GPUI.{}", hex::encode(digest)));
     match file.try_lock() {
         Ok(()) => Ok(Some((file, property))),
         Err(TryLockError::Error(e)) => Err(e.into()),

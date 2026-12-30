@@ -190,7 +190,7 @@ pub fn pipe_name(dir: &Path) -> io::Result<String> {
             .to_lowercase()
             .as_bytes(),
     );
-    Ok(format!(r"\\.\pipe\Rusth.Agent.{digest:x}"))
+    Ok(format!(r"\\.\pipe\Rusth.Agent.{}", hex::encode(digest)))
 }
 
 const LIMIT: usize = 1024 * 1024; // Includes JSON escaping of UTF-8 uploads.

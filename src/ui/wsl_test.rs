@@ -121,7 +121,7 @@ impl Trial {
             completion: env::var("RUSTH_WSL_COMPLETION")
                 .ok()
                 .filter(|v| !v.is_empty()),
-            hash: format!("{:x}", Sha256::digest(payload)),
+            hash: hex::encode(Sha256::digest(payload)),
         })
     }
     fn check_motion(
