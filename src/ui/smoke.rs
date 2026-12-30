@@ -427,7 +427,7 @@ fn check_update_states(
 fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
     let badge = control("ssh-latency");
     let term = &view.read(c).current().unwrap().term;
-    assert_eq!(badge.top(), term.rect.top());
+    assert_eq!(badge.top(), term.rect.top() - px(6.));
     let grid = term.size();
     let position = badge.center();
     w.simulate_mouse_move(position, c);
@@ -467,7 +467,7 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         assert!(view.read(c).modal.is_none());
         assert!(view.read(c).get(id).unwrap().term.online);
     }
-    // When the terminal needs the space, the badge must disappear entirely.
+    // The badge yields only to the cursor and full-screen programs.
     for (bytes, visible) in [
         ("\x1b7\x1b[1;999H", false),
         ("\x1b8", true),
@@ -485,7 +485,7 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         if let Some(bounds) = bounds {
             assert_eq!(
                 bounds.top(),
-                view.read(c).current().unwrap().term.rect.top()
+                view.read(c).current().unwrap().term.rect.top() - px(6.)
             );
         }
     }

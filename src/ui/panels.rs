@@ -185,7 +185,7 @@ impl Rusth {
         let narrow = width - sw < 412.;
         let side = self.prefs.sidebar && t.agent.is_none();
         let badge_allowed = t.term.online && !(side && narrow);
-        let show_badge = badge_allowed && t.term.has_badge_space();
+        let show_badge = badge_allowed && t.term.badge_clear();
         let view = cx.entity();
         let show_minimap = t.term.markers.len() > 2 && !t.term.alt();
         let margin = px(20.);
@@ -257,7 +257,7 @@ impl Rusth {
                         if let Some(t) = a.sessions.iter_mut().find(|t| t.id == id) {
                             let resized = bounds != t.term.rect;
                             t.term.paint(bounds, &a.prefs, a.p, focused, w, c);
-                            if resized || (badge_allowed && show_badge != t.term.has_badge_space())
+                            if resized || (badge_allowed && show_badge != t.term.badge_clear())
                             {
                                 c.notify();
                             }
@@ -412,9 +412,9 @@ impl Rusth {
             host = host.child(
                 self.connection_badge(t, cx)
                     .absolute()
-                    .top(px(14.))
-                    .right(margin)
-                    .occlude(),
+                    .top(px(8.))
+                    .right(px(14.))
+                    .block_mouse_except_scroll(),
             );
         }
         if t.term.prediction.panel_open() {

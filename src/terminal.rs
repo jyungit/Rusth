@@ -1,7 +1,7 @@
 use crate::{prefs::Prefs, service::Input, ui::Palette};
 use alacritty_terminal::{
     event::{Event, EventListener},
-    grid::{Dimensions, GridCell, Scroll},
+    grid::{Dimensions, Scroll},
     index::{Column, Line, Point as CellPos, Side},
     selection::{Selection, SelectionRange, SelectionType},
     term::{cell::Flags, Config, TermMode},
@@ -192,9 +192,12 @@ impl Terminal {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
     /// The connection badge is an overlay, never a reason to reflow the PTY.
-    /// Inspect just the few cells it could cover, including a partially visible row.
-    pub fn has_badge_space(&self) -> bool {
-        if self.alt() || self.scrolled() || self.rect.size.width < px(120.) {
+    /// Covering ordinary output is acceptable; it only yields while the cells it
+    /// could cover are part of an active interaction: the cursor, IME text, a
+    /// prediction, a selection, a result divider, or a full-screen program.
+    /// The badge floats 6 px above this viewport and reaches 18 px into it.
+    pub fn badge_clear(&self) -> bool {
+        if self.alt() || self.rect.size.width < px(120.) {
             return false;
         }
         let content = self.term.renderable_content();
@@ -202,17 +205,18 @@ impl Terminal {
         let columns = grid.columns();
         let start = columns.saturating_sub((94. / self.cw).ceil() as usize + 1);
         for row in self.layout.first.max(grid.topmost_line().0)..=grid.bottommost_line().0 {
-            let y = self.layout.row_y(row);
-            if y >= 38. {
+            let dy = self.layout.divider_y(row);
+            if dy >= 18. {
                 break;
             }
-            if self.layout.dividers.binary_search(&row).is_ok() {
+            if dy >= -6. && self.layout.dividers.binary_search(&row).is_ok() {
                 return false;
             }
-            if y >= 24. {
-                break;
+            let y = self.layout.row_y(row);
+            if y >= 18. {
+                continue;
             }
-            if y + self.lh <= 0. {
+            if y + self.lh <= -6. {
                 continue;
             }
             let line = Line(row);
@@ -224,8 +228,9 @@ impl Terminal {
                 return false;
             }
             if (start..columns).any(|col| {
-                let point = CellPos::new(line, Column(col));
-                !grid[point].is_empty() || content.selection.is_some_and(|s| s.contains(point))
+                content
+                    .selection
+                    .is_some_and(|s| s.contains(CellPos::new(line, Column(col))))
             }) {
                 return false;
             }
@@ -1012,26 +1017,31 @@ mod tests {
     }
 
     #[test]
-    fn badge_avoids_text_selection_cursor_and_alternate_screen() {
+    fn badge_yields_to_interaction_but_not_to_covered_text() {
         let mut t = session();
         t.rect.size = gpui::size(gpui::px(700.), gpui::px(540.));
         feed(&mut t, "short line");
-        assert!(t.has_badge_space());
+        assert!(t.badge_clear());
         feed(&mut t, "\x1b[1;96H");
-        assert!(!t.has_badge_space(), "cursor");
+        assert!(!t.badge_clear(), "cursor");
         feed(&mut t, "中\x1b[H");
-        assert!(!t.has_badge_space(), "wide text");
+        assert!(t.badge_clear(), "wide text under the badge stays covered");
         feed(&mut t, "\x1b[2J\x1b[2;94H\x1b[44m    \x1b[0m\x1b[H");
-        assert!(!t.has_badge_space(), "painted background on row two");
+        assert!(t.badge_clear(), "painted background on row two");
         feed(&mut t, "\x1b[2J\x1b[3;95Htext\x1b[H");
-        assert!(t.has_badge_space());
+        assert!(t.badge_clear());
         t.select_all();
-        assert!(!t.has_badge_space(), "selection");
+        assert!(!t.badge_clear(), "selection");
         t.term.selection = None;
+        for i in 0..40 {
+            feed(&mut t, &format!("line {i}\r\n"));
+        }
+        t.scroll(5);
+        assert!(t.scrolled() && t.badge_clear(), "scrolled history");
         feed(&mut t, "\x1b[?1049h");
-        assert!(t.alt() && !t.has_badge_space());
+        assert!(t.alt() && !t.badge_clear());
         feed(&mut t, "\x1b[?1049l");
-        assert!(t.has_badge_space());
+        assert!(t.badge_clear());
     }
 
     #[test]

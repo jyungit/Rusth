@@ -46,7 +46,7 @@ Get-FileHash -Path .\Rusth-*-windows-x64* -Algorithm SHA256
 4. **Reuse commands.** Press `→` to accept an inline suggestion, `Ctrl+→` for one word, or `F2` for a list. History and pins are scoped to each connection. Click a command in Commands (命令) to insert it, or click `↵` to run it. Turn off [autocomplete](docs/usage.md#命令自动补全) in 设置 → 终端 → 自动补全.
 5. **Check command results.** When the shell sends command markers, the divider shows the result and elapsed time. Hover over a marker at the right edge of the terminal to see the exit code. If you only see dividers in Bash 4.4 or later or in Zsh, edit the connection, set [Shell integration](docs/usage.md#命令分隔线与-shell-集成) (Shell 集成) to Automatic (自动), save and reconnect.
 
-Switch between grid and list views in the connection library. Press `Ctrl+F` to search and click `…` for connection actions. Once connected, click the signal bars in the upper right of the terminal to view connection details. The bars and latency reading hide when the terminal needs that space.
+Switch between grid and list views in the connection library. Press `Ctrl+F` to search and click `…` for connection actions. Once connected, click the signal bars in the upper right of the terminal to view connection details. The bars and latency reading stay pinned over ordinary output, hiding only while the cursor, a selection or a full-screen program uses that corner. The scroll wheel still pages the terminal while the pointer rests on them.
 
 Press `Ctrl+Tab` to switch sessions and `Ctrl+B` to toggle the sidebar. When Vim or tmux uses the alternate screen, Rusth passes `Ctrl+B` through to the remote program. Use `Ctrl+Shift+B` for the sidebar instead. See [shortcuts and file management](docs/usage.md#常用操作).
 
