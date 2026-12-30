@@ -6,6 +6,7 @@
 /.idea/
 /.vscode/
 /.impeccable/
+/.openidea/
 /.playwright-cli/
 *.log
 *.dmp
