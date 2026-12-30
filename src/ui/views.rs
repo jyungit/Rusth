@@ -13,6 +13,15 @@ fn latency_label(ms: Option<u64>, p: Palette) -> (String, u32) {
     }
 }
 
+fn signal_strength(ms: Option<u64>) -> usize {
+    match ms {
+        None => 1,
+        Some(0..=99) => 3,
+        Some(100..=200) => 2,
+        Some(_) => 1,
+    }
+}
+
 pub(super) fn logo(size: f32, letter: Rgba, prompt: Rgba) -> Div {
     // The two strokes from assets/rusth.svg share a tight viewBox. GPUI tints each SVG separately.
     const R: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="90 94 324 324">
@@ -122,7 +131,7 @@ impl Rusth {
             w.focus(&self.focus, cx)
         }
     }
-    fn title(&self, badge_in_bar: bool, w: &Window, cx: &Context<Self>) -> Div {
+    fn title(&self, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         // Snap both insets alike, even when a control spans an odd number of device pixels.
         let content_height = w.pixel_snap(px(TITLE_BAR_HEIGHT));
@@ -187,11 +196,8 @@ impl Rusth {
             .track_scroll(&self.tab_scroll)
             .min_w_0()
             .max_w(
-                (w.viewport_size().width
-                    - px(486.)
-                    - px(if badge_in_bar { 104. } else { 0. })
-                    - px(if task.is_some() { 174. } else { 0. }))
-                .max(px(120.)),
+                (w.viewport_size().width - px(486.) - px(if task.is_some() { 174. } else { 0. }))
+                    .max(px(120.)),
             )
             .overflow_x_scroll();
         for (index, s) in self.sessions.iter().enumerate() {
@@ -246,11 +252,43 @@ impl Rusth {
                 |icon| icon.group_hover("title-tab", move |s| s.text_color(rgb(p.text))),
             ))
             .child("连接库");
+        let caption_button = |button: Stateful<Div>| button.size(content_height).rounded(px(0.));
+        let window_controls = row()
+            .flex_shrink_0()
+            .child(caption_button(self.ib(
+                cx,
+                "最小化",
+                "minus",
+                false,
+                |_, w, _| w.minimize_window(),
+            )))
+            .child(
+                caption_button(self.ib(
+                    cx,
+                    "最大化或还原",
+                    if w.is_maximized() { "copy" } else { "square" },
+                    false,
+                    |_, w, _| w.zoom_window(),
+                ))
+                .window_control_area(WindowControlArea::Max),
+            )
+            .child(caption_button(self.ib(
+                cx,
+                "关闭窗口",
+                "x",
+                false,
+                |a, w, c| {
+                    if a.sessions.is_empty() {
+                        w.remove_window()
+                    } else {
+                        a.show(Modal::Quit, w, c)
+                    }
+                },
+            )));
         row()
             .h(px(TITLE_BAR_HEIGHT))
             .flex_shrink_0()
             .pl(px(15.))
-            .pr(px(3.))
             .gap(w.pixel_snap(px(4.)))
             .bg(rgb(p.bar))
             .child(wordmark(self, w, cx).h(button_height))
@@ -280,9 +318,6 @@ impl Rusth {
                         .child(label(text, 12., color).truncate()),
                 )
             })
-            .when_some(self.current().filter(|_| badge_in_bar), |bar, t| {
-                bar.child(self.connection_badge(t, cx).mr(px(6.)))
-            })
             .when_some(self.current().filter(|t| t.agent.is_none()), |bar, t| {
                 let (hint, icon) = match (self.prefs.sidebar, t.term.alt()) {
                     (true, false) => ("收起侧栏 · Ctrl+B", "panel-right"),
@@ -296,40 +331,11 @@ impl Rusth {
                 )
             })
             .child(
-                self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings)
+                self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings(None))
                     .h(button_height)
                     .mr(px(20.)),
             )
-            .child(
-                self.ib(cx, "最小化", "minus", false, |_, w, _| {
-                    w.minimize_window()
-                })
-                .w(px(46.))
-                .h(button_height),
-            )
-            .child(
-                self.ib(
-                    cx,
-                    "最大化或还原",
-                    if w.is_maximized() { "copy" } else { "square" },
-                    false,
-                    |_, w, _| w.zoom_window(),
-                )
-                .w(px(46.))
-                .h(button_height)
-                .window_control_area(WindowControlArea::Max),
-            )
-            .child(
-                self.ib(cx, "关闭窗口", "x", false, |a, w, c| {
-                    if a.sessions.is_empty() {
-                        w.remove_window()
-                    } else {
-                        a.show(Modal::Quit, w, c)
-                    }
-                })
-                .w(px(46.))
-                .h(button_height),
-            )
+            .child(window_controls)
     }
     pub(super) fn connection_state(&self, t: &Session) -> (&'static str, u32, Option<String>) {
         let p = self.p;
@@ -339,7 +345,7 @@ impl Rusth {
         {
             ("已停止", p.dim, None)
         } else if t.term.online {
-            let ms = self.get(t.ssh_id()).and_then(|s| s.latency_ms);
+            let ms = self.connection_latency(t);
             let (text, color) = latency_label(ms, p);
             ("已连接", color, Some(text))
         } else if t.failed.is_some() {
@@ -350,27 +356,50 @@ impl Rusth {
             ("连接中", p.info, None)
         }
     }
+
+    fn connection_latency(&self, t: &Session) -> Option<u64> {
+        t.term
+            .online
+            .then(|| self.get(t.ssh_id()).and_then(|s| s.latency_ms))
+            .flatten()
+    }
+
     pub(super) fn connection_badge(&self, t: &Session, cx: &Context<Self>) -> Div {
         let p = self.p;
         let (state, color, latency) = self.connection_state(t);
         let value = latency.as_deref().unwrap_or(state);
+        let strength = signal_strength(self.connection_latency(t));
+        let heights = [3., 6., 9.];
+        // Center the 9 px bars with 1 px below them so their base sits 4 px below center.
+        let mut signal = row().items_end().gap(px(1.5)).mb(px(1.));
+        for (index, height) in heights.into_iter().enumerate() {
+            let bar = div()
+                .w(px(2.5))
+                .h(px(height))
+                .rounded(px(0.75))
+                .when(index < strength, |bar| bar.bg(rgb(color)))
+                .when(index >= strength, |bar| {
+                    bar.bg(Hsla::from(rgb(p.quiet)).opacity(0.3))
+                });
+            signal = signal.child(bar);
+        }
         self.popup_button(cx, "ssh-latency", Popup::Connection, |button| {
             button
                 .aria_label(format!("连接详情 · {value}"))
-                .h(px(22.))
-                .min_w(px(61.))
+                .h(px(24.))
+                .min_w(px(0.))
                 .max_w(px(94.))
                 .justify_center()
+                .items_center()
                 .gap(px(6.))
-                .px(px(8.))
+                .px(px(5.))
                 .rounded(px(5.))
-                .bg(rgb(p.latency))
-                .hover(move |s| s.bg(rgb(p.hover)))
-                .child(dot(color).size(px(5.)))
+                .hover(move |s| s.bg(Hsla::from(rgb(p.hover)).opacity(0.35)))
+                .child(signal)
                 .child(
                     label(value.to_owned(), 12., p.quiet)
                         .truncate()
-                        .when(latency.is_some(), |v| v.font_family("Consolas")),
+                        .font_family("Consolas"),
                 )
         })
     }
@@ -422,6 +451,29 @@ impl Rusth {
         self.store();
         w.focus(&self.focus, cx)
     }
+    pub(super) fn query_prediction(&mut self) -> bool {
+        if !self.prefs.autocomplete {
+            return false;
+        }
+        let id = self.active;
+        let Some(t) = self.tab(id).filter(|s| s.agent.is_none() && s.term.online) else {
+            return false;
+        };
+        if t.term.prediction.querying() {
+            return true;
+        }
+        let cwd = if t.pending_cwd.is_none() { &t.cwd } else { "" };
+        let Some((token, query)) = t.term.request_prediction(cwd, &t.home) else {
+            return false;
+        };
+        let state = self.state.clone();
+        let tx = self.tx.clone();
+        self.state.run(async move {
+            let result = state.lookup(id, query).await;
+            let _ = tx.try_send(Msg::Suggestions(id, token, result));
+        });
+        true
+    }
     fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let key = k.key.as_str();
@@ -430,7 +482,12 @@ impl Rusth {
         let id = self.active;
         if self.popup.is_some() {
             if key == "escape" {
-                self.popup = None;
+                self.popup = match self.popup {
+                    Some((Popup::Themes | Popup::Settings(Some(_)), target)) => {
+                        Some((Popup::Settings(None), target))
+                    }
+                    _ => None,
+                };
                 cx.notify()
             }
             cx.stop_propagation();
@@ -473,9 +530,32 @@ impl Rusth {
             cx.notify();
             return;
         }
-        if id == 0 && !self.connections.is_empty() && ctrl && key == "f" && !m.alt && !m.shift {
-            self.vault_scroll.set_offset(Point::default());
-            w.focus(&self.query.read(cx).focus_handle.clone(), cx);
+        if let Some(help) = &self.help {
+            let field = help.query.read(cx);
+            if field.focus_handle.is_focused(w) && field.composing() {
+                return;
+            }
+            if key == "escape" {
+                if field.content.is_empty() {
+                    self.select(0, w, cx);
+                } else {
+                    self.clear_query(w, cx);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
+        if id == 0 && ctrl && key == "f" && !m.alt && !m.shift {
+            let field = if let Some(help) = &self.help {
+                &help.query
+            } else if !self.connections.is_empty() {
+                self.vault_scroll.set_offset(Point::default());
+                &self.query
+            } else {
+                return;
+            };
+            w.focus(&field.read(cx).focus_handle.clone(), cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -568,6 +648,27 @@ impl Rusth {
                 }
             } else if ctrl && key == "v" && app_shortcuts {
                 self.clip(w, cx)
+            } else if self.prefs.autocomplete
+                && ((key == "space"
+                    && ctrl
+                    && !m.shift
+                    && !m.alt
+                    && !m.platform
+                    && self.query_prediction())
+                    || self.terminal().is_some_and(|t| t.prediction_key(k)))
+            {
+                if key == "f2" {
+                    if let Some(t) = self
+                        .current()
+                        .filter(|s| s.term.prediction.suffix().is_none())
+                    {
+                        self.note(if t.term.prediction.list {
+                            "自动补全 · 候选列表"
+                        } else {
+                            "自动补全 · 行内预测"
+                        });
+                    }
+                }
             } else if let Some(text) = self.terminal().and_then(|t| t.key(k)) {
                 self.send(&text)
             } else {
@@ -589,9 +690,26 @@ impl Render for Rusth {
         if cx.try_global() != Some(&p.input) {
             cx.set_global(p.input);
         }
-        let badge_in_bar = self.current().is_some_and(|t| !t.term.has_badge_space());
+        let focused = self.focus.is_focused(w) && self.modal.is_none() && self.popup.is_none();
+        if let Some(t) = self.sessions.iter_mut().find(|s| s.id == self.active) {
+            let scope = t.command_scope.as_deref();
+            t.term
+                .prediction
+                .enable(self.prefs.autocomplete && scope.is_some() && t.agent.is_none());
+            let history = scope.map(|s| self.prefs.history(s)).unwrap_or_default();
+            let sources = crate::terminal::completion::Sources {
+                history,
+                cwd: if t.pending_cwd.is_none() { &t.cwd } else { "" },
+                home: &t.home,
+                cached: &|path| t.directories.get(path),
+            };
+            t.term.update_prediction(sources, focused);
+        }
+        if let Some(help) = &mut self.help {
+            help.refresh(cx);
+        }
         let main = if let Some(t) = self.current() {
-            let workspace = self.workspace(t, !badge_in_bar, w, cx);
+            let workspace = self.workspace(t, w, cx);
             if let Some(agent) = &t.agent {
                 col()
                     .size_full()
@@ -601,6 +719,8 @@ impl Render for Rusth {
             } else {
                 workspace.into_any_element()
             }
+        } else if let Some(help) = &self.help {
+            self.help_page(help, w, cx).into_any_element()
         } else {
             self.vault(w, cx).into_any_element()
         };
@@ -618,7 +738,7 @@ impl Render for Rusth {
             .on_mouse_move(cx.listener(Self::moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
-            .child(self.title(badge_in_bar, w, cx))
+            .child(self.title(w, cx))
             .child(
                 div()
                     .relative()
@@ -793,7 +913,7 @@ impl EntityInputHandler for Rusth {
 
 #[cfg(test)]
 mod tests {
-    use super::{latency_label, theme};
+    use super::{latency_label, signal_strength, theme};
 
     #[test]
     fn latency_label_handles_thresholds_and_missing_samples() {
@@ -808,5 +928,15 @@ mod tests {
         ] {
             assert_eq!(latency_label(ms, p), (text.to_owned(), color));
         }
+    }
+
+    #[test]
+    fn signal_strength_uses_three_latency_bands() {
+        assert_eq!(signal_strength(None), 1);
+        assert_eq!(signal_strength(Some(0)), 3);
+        assert_eq!(signal_strength(Some(99)), 3);
+        assert_eq!(signal_strength(Some(100)), 2);
+        assert_eq!(signal_strength(Some(200)), 2);
+        assert_eq!(signal_strength(Some(201)), 1);
     }
 }

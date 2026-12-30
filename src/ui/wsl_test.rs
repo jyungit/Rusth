@@ -3,6 +3,7 @@ use super::*;
 use crate::agent::Control;
 use sha2::{Digest, Sha256};
 use std::{env, fs};
+mod completion;
 
 // Exercise the production named pipe against an actual agent PTY. The
 // synthetic bridge exists only in this isolated smoke-test profile.
@@ -81,6 +82,7 @@ struct Trial {
     fingerprint: String,
     pi: bool,
     agent: bool,
+    completion: Option<String>,
     motion: bool,
     hash: String,
 }
@@ -116,19 +118,26 @@ impl Trial {
             motion: env::var("RUSTH_WSL_MOTION").as_deref() == Ok("1"),
             pi: env::var("RUSTH_WSL_PI").as_deref() == Ok("1"),
             agent: env::var("RUSTH_WSL_AGENT").as_deref() == Ok("1"),
-            hash: format!("{:x}", Sha256::digest(payload)),
+            completion: env::var("RUSTH_WSL_COMPLETION")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            hash: hex::encode(Sha256::digest(payload)),
         })
     }
     fn check_motion(
         &self,
         step: usize,
         samples: &mut Vec<f32>,
+        captures: &mut Vec<std::thread::JoinHandle<()>>,
         done: bool,
         w: &mut Window,
         c: &mut App,
     ) {
         let name = if step == 11 { "upload" } else { "download" };
         if done {
+            for capture in captures.drain(..) {
+                capture.join().unwrap();
+            }
             let forward = samples.windows(2).filter(|pair| pair[1] > pair[0]).count();
             assert!(forward >= 2, "{name} fill fractions: {samples:?}");
             eprintln!("{name} verified, fill = {samples:?}");
@@ -140,11 +149,17 @@ impl Trial {
         let Some(fraction) = super::smoke::task_fraction(w, color) else {
             return; // Still preparing, or refreshing the list after completion.
         };
+        // Encoding a 150% DPI screenshot in a debug build can block the
+        // event loop for over a second and skip most of a transfer.
+        let mut capture = |w: &Window, path: PathBuf| {
+            let image = w.render_to_image().unwrap();
+            captures.push(std::thread::spawn(move || image.save(path).unwrap()));
+        };
         if samples.len() < 2 {
-            w.render_to_image()
-                .unwrap()
-                .save(self.root.join(format!("{name}-{:02}.png", samples.len())))
-                .unwrap();
+            capture(
+                w,
+                self.root.join(format!("{name}-{:02}.png", samples.len())),
+            );
         }
         samples.push(fraction);
         if samples.len() == 3 {
@@ -156,10 +171,7 @@ impl Trial {
             assert!(still >= fraction);
             w.draw(c).clear(c);
             assert_eq!(super::smoke::task_fraction(w, color), Some(still));
-            w.render_to_image()
-                .unwrap()
-                .save(self.root.join(format!("{name}-reduced-motion.png")))
-                .unwrap();
+            capture(w, self.root.join(format!("{name}-reduced-motion.png")));
             c.set_reduce_motion(false);
             w.refresh();
         }
@@ -177,7 +189,12 @@ impl Trial {
 // with the active font, rather than relying on a particular installed font.
 fn check_panel_grid(t: &Session) {
     let term = &t.term;
-    let width = 960. - 360. - 2. * 20. - 26.;
+    let minimap = if term.markers.len() > 2 && !term.alt() {
+        26.
+    } else {
+        0.
+    };
+    let width = 960. - 360. - 2. * 20. - minimap;
     assert_eq!(term.rect.size.width, px(width));
     assert_eq!(term.size().0, (width / term.cw).floor() as u32);
 }
@@ -235,6 +252,7 @@ impl Rusth {
         cx.spawn_in(w, async move |weak, cx| {
             let mut step = 0;
             let mut samples = Vec::new();
+            let mut captures = Vec::new();
             let mut overlay_drawn_at = None;
             let mut since = Instant::now();
             loop {
@@ -282,7 +300,7 @@ impl Rusth {
                         if sampling {
                             let reduced = c.reduce_motion();
                             c.set_reduce_motion(false);
-                            trial.check_motion(step, &mut samples, advance, w, c);
+                            trial.check_motion(step, &mut samples, &mut captures, advance, w, c);
                             c.set_reduce_motion(reduced);
                         }
                         if let Some(name) = capture {
@@ -302,7 +320,8 @@ impl Rusth {
                         if advance {
                             eprintln!("WSL step {step} ok ({:?})", since.elapsed());
                             panel_mouse(step, w, c);
-                            if step == 108 || step == 123 {
+                            completion::mouse(step, w, c);
+                            if step == 108 || step == 123 || step == completion::LAST {
                                 fs::write(
                                     trial.root.join("PASSED"),
                                     format!(
@@ -318,6 +337,7 @@ impl Rusth {
                             }
                             step = match step {
                                 1 if trial.agent => 117,
+                                2 if trial.completion.is_some() => 200,
                                 120 => 2,
                                 3 if trial.agent => 125,
                                 129 => 127,
@@ -391,7 +411,7 @@ impl Rusth {
                     self.fields[i].update(c, |f, c| f.set(v, c));
                 }
                 self.save = false;
-                if !run.agent {
+                if !run.agent && run.completion.as_deref() != Some("detect") {
                     self.shell_integration = ShellIntegration::Auto;
                 }
                 self.confirm(!run.agent, w, c);
@@ -937,7 +957,7 @@ impl Rusth {
                 capture = Some("sessions");
             }
             64 => {
-                let history = &self.prefs.history;
+                let history = self.commands();
                 for item in [
                     "cd demo",
                     "python3 hello.py",
@@ -956,7 +976,8 @@ impl Rusth {
                 ]
                 .iter()
                 .any(|bad| v.command.contains(bad))));
-                self.send("clear; ls -lah --color=always\r");
+                // One entry per line keeps the filename intact at the compact window size.
+                self.send("clear; ls -1A --color=always\r");
             }
             65 => {
                 wait!(prompt && screen.contains("note.txt"));
@@ -966,7 +987,7 @@ impl Rusth {
                 wait!(
                     prompt
                         && screen.lines().any(|line| line == "1")
-                        && self.prefs.history[0].command == "echo $((++count))"
+                        && self.commands()[0].command == "echo $((++count))"
                 );
             }
             67 => {
@@ -982,7 +1003,7 @@ impl Rusth {
                 assert!(prompt);
             }
             69 => {
-                wait!(self.popup.is_none() && self.prefs.history[0].favorite);
+                wait!(self.popup.is_none() && self.commands()[0].favorite);
             }
             70 => capture = Some("commands"),
             71 => {
@@ -997,7 +1018,7 @@ impl Rusth {
             73 => {
                 wait!(prompt && screen.lines().any(|line| line == "2"));
                 assert!(!screen.lines().any(|line| line == "3"));
-                assert!(self.prefs.history[0].favorite);
+                assert!(self.commands()[0].favorite);
             }
             74 => {
                 wait!(
@@ -1302,6 +1323,8 @@ impl Rusth {
             122 => {
                 wait!(run.root.join("reused").exists());
                 assert!(self.sessions[0].term.screen().contains("REUSED-OK"));
+                assert!(self.sessions[0].history_scope().is_none());
+                assert!(self.sessions[0].term.prediction.suffix().is_none());
                 self.toggle_mcp(c);
                 assert!(self.mcp.is_none() && !self.sessions[0].term.read_only);
                 assert!(!Prefs::load(&run.root).unwrap().mcp_enabled);
@@ -1309,6 +1332,7 @@ impl Rusth {
             123 => {
                 wait!(run.root.join("disabled").exists() && self.sessions[0].agent.is_none());
                 assert!(self.sessions[0].term.online);
+                assert!(self.sessions[0].history_scope().is_some());
             }
             115 => {
                 wait!(t.unwrap().agent.as_ref().unwrap().control == Control::Manual);
@@ -1351,13 +1375,17 @@ impl Rusth {
             }
             114 => {
                 wait!(screen.lines().any(|l| l == "MANUAL-9") && run.root.join("revoked").exists());
+                assert!(self.commands().is_empty());
+                assert!(!t.unwrap().term.prediction.panel_open());
                 assert!(self
                     .prefs
-                    .history
-                    .iter()
+                    .host_history
+                    .values()
+                    .flatten()
                     .all(|e| !e.command.contains("hello.py") && !e.command.contains("sleep 20")));
                 capture = Some("agent-manual");
             }
+            200.. => return self.check_completion(step, run, w, c),
             _ => unreachable!(),
         }
         (true, capture, key)

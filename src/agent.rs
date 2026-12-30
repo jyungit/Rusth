@@ -364,30 +364,32 @@ impl Agent {
     }
 }
 
+async fn identify(
+    pipe: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+) -> io::Result<Peer> {
+    if !matches!(agent_ipc::read(pipe).await?, Request::Hello) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut nonce = [0; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce)
+        .map_err(|_| io::Error::other("无法创建会话质询"))?;
+    agent_ipc::write(pipe, &nonce).await?;
+    verify_identity(&nonce, agent_ipc::read(pipe).await?)
+}
+
 async fn serve(
     mut pipe: tokio::net::windows::named_pipe::NamedPipeServer,
     id: Uuid,
     client: Uuid,
     tx: &Sender<Msg>,
 ) -> io::Result<()> {
-    let mut first = true;
+    let peer = tokio::time::timeout(Duration::from_secs(5), identify(&mut pipe))
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)??;
+    tx.try_send(Msg::Agent(id, client, Event::Identified(peer)))
+        .map_err(|_| io::ErrorKind::BrokenPipe)?;
     loop {
         let request: Request = agent_ipc::read(&mut pipe).await?;
-        if first && matches!(request, Request::Hello) {
-            first = false;
-            let mut nonce = [0; 32];
-            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce)
-                .map_err(|_| io::Error::other("无法创建会话质询"))?;
-            agent_ipc::write(&mut pipe, &nonce).await?;
-            let proof = tokio::time::timeout(Duration::from_secs(5), agent_ipc::read(&mut pipe))
-                .await
-                .map_err(|_| io::ErrorKind::TimedOut)??;
-            let peer = verify_identity(&nonce, proof)?;
-            tx.try_send(Msg::Agent(id, client, Event::Identified(peer)))
-                .map_err(|_| io::ErrorKind::BrokenPipe)?;
-            continue;
-        }
-        first = false;
         if matches!(request, Request::Hello) {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -414,7 +416,7 @@ async fn run_terminal(
         .await
         .map_err(|_| CoreError::Channel("创建独立终端超时".into()))??;
     let (input, mut rx) = mpsc::unbounded_channel();
-    let _ = tx.try_send(Msg::Connected(id, input));
+    let _ = tx.try_send(Msg::Connected(id, input, None));
     let result = async {
         loop {
             tokio::select! {
@@ -441,6 +443,42 @@ async fn run_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn bridge_requires_hello_and_a_valid_session_proof() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let (mut server, mut client) = tokio::io::duplex(4096);
+        agent_ipc::write(&mut client, &Request::Status)
+            .await
+            .unwrap();
+        assert_eq!(
+            identify(&mut server).await.err().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let key = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
+        let session = key.public_key().as_ref().try_into().unwrap();
+        let (mut server, mut client) = tokio::io::duplex(4096);
+        let bridge = async {
+            agent_ipc::write(&mut client, &Request::Hello)
+                .await
+                .unwrap();
+            let nonce = agent_ipc::read(&mut client).await.unwrap();
+            let message = agent_ipc::challenge(&nonce, &session);
+            agent_ipc::write(
+                &mut client,
+                &agent_ipc::Identity {
+                    session,
+                    signature: key.sign(&message).as_ref().to_vec(),
+                    client: None,
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let (peer, ()) = tokio::join!(identify(&mut server), bridge);
+        assert_eq!(peer.unwrap().session, session);
+    }
+
     #[test]
     fn signed_session_proofs_are_bound_to_their_challenge() {
         use ring::signature::{Ed25519KeyPair, KeyPair};

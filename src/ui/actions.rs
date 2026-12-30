@@ -19,6 +19,10 @@ fn directory_error(error: rusth_core::CoreError) -> String {
 
 impl Rusth {
     pub(super) fn select(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.terminal() {
+            t.prediction.hide();
+        }
+        self.help = None;
         self.active = id;
         if let Some(index) = self.sessions.iter().position(|t| t.id == id) {
             self.tab_scroll.scroll_to_item(index);
@@ -185,7 +189,7 @@ impl Rusth {
                 self.fields
                     .push(Self::field(cx, &format!("{mode:03o}"), "八进制权限", false))
             }
-            Modal::Snippet(command) => self.fields.push(Self::field(
+            Modal::Snippet(_, command) => self.fields.push(Self::field(
                 cx,
                 command.as_deref().unwrap_or_default(),
                 "输入常用命令",
@@ -459,16 +463,28 @@ impl Rusth {
                     }
                 }
             }
-            Modal::Snippet(original) => {
+            Modal::Snippet(id, original) => {
                 if first.trim().is_empty() || first.chars().any(char::is_control) {
                     self.error("请输入一条有效命令");
                     return;
                 }
-                if let Some(command) = original {
-                    self.prefs.history.retain(|entry| entry.command != command);
+                let Some((scope, cwd)) = self
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == id && self.active == id)
+                    .and_then(|s| Some((s.history_scope()?, s.cwd.as_str())))
+                else {
+                    self.error("请先连接主机");
+                    return;
+                };
+                if let Some(command) = original.filter(|cmd| *cmd != first) {
+                    if let Some(history) = self.prefs.host_history.get_mut(scope) {
+                        history.retain(|entry| entry.command != command);
+                    }
                 }
-                self.prefs.record(first);
-                self.prefs.history[0].favorite = true;
+                if let Some(entry) = self.prefs.record(scope, cwd, first) {
+                    entry.favorite = true;
+                }
                 self.store()
             }
         }
@@ -795,6 +811,9 @@ impl Rusth {
                         }
                         let (path, clip) = t.term.write(&data, &self.prefs, self.p);
                         let completed = t.term.completed.take();
+                        if let (Some(command), Some(scope)) = (&completed, &t.command_scope) {
+                            self.prefs.record(scope, &t.cwd, command.clone());
+                        }
                         if let Some(text) = clip {
                             if id == self.active {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text))
@@ -843,8 +862,7 @@ impl Rusth {
                                 let _ = out.try_send(Msg::ShellPath(id, change, resolved));
                             });
                         }
-                        if let Some(command) = completed {
-                            self.prefs.record(command);
+                        if completed.is_some() {
                             self.store();
                         }
                     }
@@ -904,7 +922,7 @@ impl Rusth {
                     t.latency_ms = ms;
                 }
             }
-            Msg::Connected(id, input) => {
+            Msg::Connected(id, input, scope) => {
                 if let Some(t) = self.tab(id) {
                     if t.failed.is_some()
                         || t.agent
@@ -915,6 +933,7 @@ impl Rusth {
                     }
                     t.secret = None;
                     t.stage = 4;
+                    t.command_scope = scope;
                     t.term.writer = Some(input);
                     t.term.online = true;
                     t.term.resized();
@@ -957,6 +976,16 @@ impl Rusth {
             Msg::List(id, seq, r) => {
                 if self.tab(id).is_some_and(|t| t.finish_list(seq, r)) {
                     self.refresh_files(id);
+                }
+            }
+            Msg::Suggestions(id, token, result) => {
+                if id != self.active || !self.prefs.autocomplete {
+                    return;
+                }
+                let Some(session) = self.tab(id) else { return };
+                let failed = result.is_none();
+                if session.term.receive_prediction(token, result) && failed {
+                    self.note("无法获取远端候选，可用 Tab 尝试 Shell 补全");
                 }
             }
             Msg::Saved(r) => {
@@ -1068,6 +1097,7 @@ impl Rusth {
                     let host = t.c.name.clone();
                     if refresh {
                         t.directories.invalidate();
+                        t.term.prediction.refresh_directory();
                         if t.listing.is_some() {
                             t.refresh_after_list = true;
                         } else {

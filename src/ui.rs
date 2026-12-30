@@ -70,6 +70,7 @@ struct Session {
     c: ConnectionInfo,
     secret: Option<String>,
     term: Terminal,
+    command_scope: Option<String>,
     latency_ms: Option<u64>,
     stage: usize,
     reconnecting: bool,
@@ -99,6 +100,11 @@ struct Session {
     scroll: UniformListScrollHandle,
 }
 impl Session {
+    fn history_scope(&self) -> Option<&str> {
+        self.command_scope
+            .as_deref()
+            .filter(|_| self.agent.is_none())
+    }
     fn ssh_id(&self) -> Id {
         self.agent.as_ref().map_or(self.id, |a| a.parent)
     }
@@ -159,6 +165,7 @@ impl Session {
             c,
             secret,
             term: Terminal::new(),
+            command_scope: None,
             latency_ms: None,
             stage: 0,
             reconnecting: false,
@@ -225,13 +232,14 @@ enum Modal {
     Confirm(Id, Job, String),
     Properties(Id, String, String, Option<u32>),
     Paste(Id),
-    Snippet(Option<String>),
+    Snippet(Id, Option<String>),
 }
 #[derive(Clone)]
 enum Popup {
     Connection,
     Mcp,
-    Settings,
+    Settings(Option<&'static str>),
+    Themes,
     Add,
     Files,
     Ancestors(usize),
@@ -260,6 +268,7 @@ pub struct Rusth {
     file_focus: FocusHandle,
     tab_scroll: ScrollHandle,
     vault_scroll: ScrollHandle,
+    help: Option<help::Help>,
     connections: Vec<ConnectionInfo>,
     sessions: Vec<Session>,
     active: Id,
@@ -407,6 +416,7 @@ impl Rusth {
             file_focus: cx.focus_handle(),
             tab_scroll: ScrollHandle::new(),
             vault_scroll: ScrollHandle::new(),
+            help: None,
             connections,
             sessions: vec![],
             active: 0,
@@ -442,6 +452,16 @@ impl Rusth {
     }
     fn current(&self) -> Option<&Session> {
         self.get(self.active)
+    }
+    fn commands(&self) -> &[prefs::Command] {
+        self.current()
+            .and_then(Session::history_scope)
+            .map(|scope| self.prefs.history(scope))
+            .unwrap_or_default()
+    }
+    fn commands_mut(&mut self) -> Option<&mut Vec<prefs::Command>> {
+        let session = self.sessions.iter().find(|s| s.id == self.active)?;
+        self.prefs.host_history.get_mut(session.history_scope()?)
     }
     fn get(&self, id: Id) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
@@ -479,13 +499,16 @@ mod actions;
 mod agent_control;
 mod controls;
 mod files;
+mod help;
 mod library;
 mod mcp;
 mod mcp_settings;
 mod motion;
 use mcp::Launch;
 mod panels;
+mod settings;
 mod tasks;
+mod theme_picker;
 mod views;
 
 #[cfg(feature = "smoke")]

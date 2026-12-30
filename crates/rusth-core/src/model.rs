@@ -241,6 +241,8 @@ pub struct UploadItem {
 #[serde(rename_all = "camelCase")]
 pub struct UploadBatchResult {
     pub file_count: usize,
+    /// Windows device entries that could not be opened as regular files.
+    pub skipped: usize,
     pub total_bytes: u64,
     /// The user pressed 取消 before the batch ran out. `fileCount` and
     /// `totalBytes` then describe only what crossed whole; the half-written
@@ -297,6 +299,8 @@ pub struct DownloadItem {
 pub struct DownloadBatchResult {
     pub file_count: usize,
     pub total_bytes: u64,
+    /// On cancellation the counts include only files published at the destination.
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -23,7 +23,7 @@ pub(super) fn track_control(name: String) -> impl IntoElement {
     .inset_0()
 }
 
-fn control(name: &str) -> Bounds<Pixels> {
+pub(super) fn control(name: &str) -> Bounds<Pixels> {
     CONTROLS.with_borrow(|targets| {
         *targets
             .get(name)
@@ -42,7 +42,14 @@ pub(super) fn press(w: &mut Window, c: &mut App, name: &str) {
     w.draw(c).clear(c);
 }
 
-fn click(w: &mut Window, cx: &mut App, x: f32, y: f32, button: MouseButton, click_count: usize) {
+pub(super) fn click(
+    w: &mut Window,
+    cx: &mut App,
+    x: f32,
+    y: f32,
+    button: MouseButton,
+    click_count: usize,
+) {
     click_modified(
         w,
         cx,
@@ -84,10 +91,28 @@ fn click_modified(
     );
 }
 
+fn identify_test_bridge(a: &mut Rusth, w: &mut Window, c: &mut Context<Rusth>) -> uuid::Uuid {
+    let pipe = uuid::Uuid::new_v4();
+    let mut session = [0; 32];
+    session[..16].copy_from_slice(pipe.as_bytes());
+    let peer = crate::agent::Peer {
+        session,
+        signer: None,
+    };
+    a.agent_event(
+        a.mcp.as_ref().unwrap().id,
+        pipe,
+        crate::agent::Event::Identified(peer),
+        w,
+        c,
+    );
+    pipe
+}
+
 fn check_fuzzy_access(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
     use crate::{agent::Event, agent_ipc::Request};
-    let client = uuid::Uuid::new_v4();
     view.update(c, |a, c| {
+        let client = identify_test_bridge(a, w, c);
         let mut other = a.connections[0].clone();
         other.id = uuid::Uuid::new_v4().to_string();
         other.host = "192.0.2.140".into();
@@ -188,10 +213,11 @@ fn check_host_agent(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
         };
         let parent = a.sessions[0].id;
         a.open_agent(parent, w, c);
+        let client = identify_test_bridge(a, w, c);
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         a.agent_event(
             a.mcp.as_ref().unwrap().id,
-            uuid::Uuid::new_v4(),
+            client,
             Event::Request(Request::Connect, tx),
             w,
             c,
@@ -296,7 +322,28 @@ fn check_about(
         .unwrap()
         .save(root.join(format!("{name}.png")))
         .unwrap();
-    if name != "about-library" {
+    let site = control("rusth.cc");
+    assert!(control("about-version").right() < site.left());
+    assert!(control("关闭弹窗").bottom() <= site.top());
+    assert!(site.bottom() <= control("GitHub").top());
+    assert!(control("GitHub").bottom() <= control("MIT 许可证").top());
+    if !env!("RUSTH_RELEASE_DATE").is_empty() {
+        let notes = control("发布说明");
+        assert!(site.bottom() <= notes.top() && notes.bottom() <= control("GitHub").top());
+        let baseline = control("about-version").center().y;
+        assert!((baseline - control("MIT 许可证").center().y).abs() <= px(1.));
+    }
+    if name == "about" {
+        w.simulate_mouse_move(control("GitHub").center(), c);
+        w.draw(c).clear(c);
+        assert_eq!(control("rusth.cc"), site);
+        w.render_to_image()
+            .unwrap()
+            .save(root.join("about-link.png"))
+            .unwrap();
+        w.simulate_mouse_move(point(px(118.), px(88.)), c);
+    }
+    if matches!(name, "about" | "about-light") {
         check_update_states(view, w, c, root, name);
     }
     match name {
@@ -323,7 +370,9 @@ fn check_update_states(
 ) {
     use crate::update::{Package, Status};
     let version = control("about-version");
-    let available = |package| Status::Available(semver::Version::new(0, 3, 13), package);
+    let mut next = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    next.patch += 1;
+    let available = |package| Status::Available(next.clone(), package);
     for (state, suffix, target) in [
         (Status::Checking, "checking", None),
         (Status::Current, "current", None),
@@ -356,6 +405,7 @@ fn check_update_states(
         if let Some(label) = target {
             assert_eq!(control("about-version").right(), version.right());
             let bounds = control(label);
+            assert!(bounds.top() >= control("MIT 许可证").bottom());
             assert!(bounds.bottom() < w.viewport_size().height);
             assert!(bounds.right() < w.viewport_size().width);
         }
@@ -403,18 +453,58 @@ fn check_latency(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
             _ => press(w, c, "关闭连接详情"),
         }
         assert!(view.read(c).popup.is_none(), "cannot close via {close}");
+        assert!(view.read(c).modal.is_none());
     }
-    // Avoid overwriting any terminal output. The same controls and grid remain available.
-    for (bytes, title) in [("\x1b[?1049h", true), ("\x1b[?1049l", false)] {
+    let id = view.read(c).active;
+    for shortcut in [false, true] {
+        if shortcut {
+            w.dispatch_keystroke(Keystroke::parse("ctrl-w").unwrap(), c);
+        } else {
+            press(w, c, "关闭标签页");
+        }
+        assert!(matches!(view.read(c).modal, Some(Modal::Close(tab)) if tab == id));
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+        assert!(view.read(c).modal.is_none());
+        assert!(view.read(c).get(id).unwrap().term.online);
+    }
+    // When the terminal needs the space, the badge must disappear entirely.
+    for (bytes, visible) in [
+        ("\x1b7\x1b[1;999H", false),
+        ("\x1b8", true),
+        ("\x1b[?1049h", false),
+        ("\x1b[?1049l", true),
+    ] {
         view.update(c, |a, c| {
             let t = a.sessions.iter_mut().find(|s| s.id == a.active).unwrap();
             t.term.write(bytes.as_bytes(), &a.prefs, a.p);
             c.notify();
         });
         w.draw(c).clear(c);
-        let moved = control("ssh-latency").top() < px(views::TITLE_BAR_HEIGHT);
-        assert_eq!(moved, title);
+        let bounds = CONTROLS.with_borrow(|targets| targets.get("ssh-latency").copied());
+        assert_eq!(bounds.is_some(), visible, "after {bytes:?}");
+        if let Some(bounds) = bounds {
+            assert_eq!(
+                bounds.top(),
+                view.read(c).current().unwrap().term.rect.top()
+            );
+        }
     }
+
+    // A connection may drop while its details are open.
+    press(w, c, "ssh-latency");
+    for online in [false, true] {
+        view.update(c, |a, c| {
+            a.tab(a.active).unwrap().term.online = online;
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        assert_eq!(
+            CONTROLS.with_borrow(|targets| targets.contains_key("ssh-latency")),
+            online
+        );
+        assert!(CONTROLS.with_borrow(|targets| !targets.contains_key("断开当前会话")));
+    }
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
 }
 
 // Extra hosts exist only in the view. The fixture never writes their credentials,
@@ -450,6 +540,72 @@ fn preview_hosts(template: &ConnectionInfo) -> Vec<ConnectionInfo> {
     .collect()
 }
 
+fn check_help(
+    view: &Entity<Rusth>,
+    w: &mut Window,
+    c: &mut App,
+    root: &std::path::Path,
+    compact: bool,
+) {
+    let filter = view.read(c).query.clone();
+    filter.update(c, |f, c| f.set("Orion", c));
+    press(w, c, "帮助");
+    w.simulate_mouse_move(point(px(18.), px(92.)), c);
+    w.draw(c).clear(c);
+    let capture = |name: &str, w: &mut Window| {
+        w.render_to_image()
+            .unwrap()
+            .save(root.join(format!("{name}.png")))
+            .unwrap();
+    };
+    capture(if compact { "help-compact" } else { "help" }, w);
+    press(w, c, "为什么 Ctrl+C 有时会中断命令？");
+    press(w, c, "文件与目录");
+    if compact {
+        capture("help-files", w);
+        press(w, c, "返回连接库");
+    } else {
+        w.dispatch_keystroke(Keystroke::parse("ctrl-f").unwrap(), c);
+        let query = view.read(c).help.as_ref().unwrap().query.clone();
+        assert!(query.read(c).focus_handle.is_focused(w));
+        query.update(c, |f, c| f.set("Ctrl+C", c));
+        w.draw(c).clear(c);
+        control("help-results-4");
+        capture("help-search", w);
+        query.update(c, |f, c| f.set("F2", c));
+        w.draw(c).clear(c);
+        control("help-results-2");
+        query.update(c, |f, c| f.set("no matching shortcut", c));
+        press(w, c, "清空帮助关键词");
+        assert!(query.read(c).content.is_empty());
+        query.update(c, |f, c| f.set("路径", c));
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+        assert!(query.read(c).content.is_empty());
+        press(w, c, "怎样让文件面板跟随终端目录？");
+        press(w, c, "MCP 与 Agent");
+        press(w, c, "勾选主机授权意味着什么？");
+        capture("help-agent", w);
+        press(w, c, "终端");
+        view.update(c, |a, c| {
+            a.prefs.theme = 3;
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        capture("help-light", w);
+        view.update(c, |a, c| {
+            a.prefs.theme = 0;
+            c.notify();
+        });
+        w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    }
+    assert!(view.read(c).help.is_none());
+    w.draw(c).clear(c);
+    assert_eq!(filter.read(c).content.as_ref(), "Orion");
+    press(w, c, "清空搜索内容");
+    view.update(c, |a, c| w.focus(&a.focus, c));
+    w.draw(c).clear(c);
+}
+
 fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
     let image = w.render_to_image().unwrap();
     let scale = image.width() as f32 / f32::from(w.viewport_size().width);
@@ -462,6 +618,50 @@ fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         };
         assert_ne!(at(0.15), at(0.52), "missing landscape {i} on first draw");
     }
+    // The last card owns the last registered connect target. Hovering its
+    // landscape should reveal the label without shifting the button.
+    let connect = control("连接");
+    let pixel = |v: Pixels| (f32::from(v) * scale).round() as u32;
+    let x0 = pixel(connect.left() + px(6.));
+    let y0 = pixel(connect.top() + px(6.));
+    let mut caption = (x0..pixel(connect.center().x))
+        .flat_map(|x| (y0..pixel(connect.bottom() - px(6.))).map(move |y| (x, y)));
+    let idle = image.get_pixel(x0, y0);
+    assert!(caption.clone().all(|(x, y)| image.get_pixel(x, y) == idle));
+    w.simulate_mouse_move(control("host-icon-8").center(), c);
+    w.draw(c).clear(c);
+    assert_eq!(control("连接"), connect);
+    let hovered = w.render_to_image().unwrap();
+    let fill = hovered.get_pixel(x0, y0);
+    assert!(caption
+        .clone()
+        .any(|(x, y)| hovered.get_pixel(x, y) != fill));
+    hovered.save(root.join("library-hover.png")).unwrap();
+    w.simulate_mouse_move(point(px(18.), px(92.)), c);
+    w.draw(c).clear(c);
+    assert_eq!(control("连接"), connect);
+    let restored = w.render_to_image().unwrap();
+    assert!(caption.all(|(x, y)| restored.get_pixel(x, y) == idle));
+    press(w, c, "更多连接操作");
+    assert!(
+        matches!(&view.read(c).popup, Some((Popup::Card(h), MenuAnchor::Button(_))) if h.name == "Raspberry Pi")
+    );
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    view.update(c, |a, c| {
+        a.prefs.theme = 3;
+        c.notify();
+    });
+    w.simulate_mouse_move(control("host-icon-8").center(), c);
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("library-light.png"))
+        .unwrap();
+    view.update(c, |a, c| {
+        a.prefs.theme = 0;
+        c.notify();
+    });
+    check_help(view, w, c, root, false);
     press(w, c, "列表视图");
     assert!(Prefs::load(root).unwrap().library_list);
     w.render_to_image()
@@ -476,12 +676,46 @@ fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
     press(w, c, "网格视图");
     assert!(!Prefs::load(root).unwrap().library_list);
     press(w, c, "设置");
+    press(w, c, "选择主题");
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("library-themes.png"))
+        .unwrap();
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    press(w, c, "连接图标");
     press(w, c, "简约");
     assert!(Prefs::load(root).unwrap().simple_icons);
+    press(w, c, "命令间隔");
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("settings-dark-expanded.png"))
+        .unwrap();
     press(w, c, "留白");
     assert_eq!(Prefs::load(root).unwrap().divider, 3);
+    press(w, c, "命令间隔");
     press(w, c, "渐淡");
     assert_eq!(Prefs::load(root).unwrap().divider, 1);
+    press(w, c, "光标样式");
+    press(w, c, "竖线");
+    assert_eq!(Prefs::load(root).unwrap().cursor, 1);
+    press(w, c, "光标样式");
+    press(w, c, "方块");
+    assert!(Prefs::load(root).unwrap().autocomplete);
+    press(w, c, "自动补全");
+    press(w, c, "停用");
+    assert!(!Prefs::load(root).unwrap().autocomplete);
+    press(w, c, "自动补全");
+    press(w, c, "启用");
+    assert!(Prefs::load(root).unwrap().autocomplete);
+    let undo = view.read(c).prefs.undo;
+    press(w, c, "延长撤销时间");
+    assert_eq!(Prefs::load(root).unwrap().undo, undo + 1);
+    press(w, c, "缩短撤销时间");
+    assert_eq!(Prefs::load(root).unwrap().undo, undo);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("completion-settings.png"))
+        .unwrap();
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
     w.draw(c).clear(c);
     w.render_to_image()
@@ -489,6 +723,7 @@ fn check_library(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         .save(root.join("library-simple.png"))
         .unwrap();
     press(w, c, "设置");
+    press(w, c, "连接图标");
     press(w, c, "像素风景");
     assert!(!Prefs::load(root).unwrap().simple_icons);
     w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
@@ -578,6 +813,20 @@ fn check_compact_library(
         .unwrap()
         .save(root.join("library-compact.png"))
         .unwrap();
+    let location = control("location");
+    let scroll = view.read(c).vault_scroll.clone();
+    scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+    w.draw(c).clear(c);
+    assert!(scroll.offset().y < px(0.));
+    assert_eq!(control("location"), location);
+    assert!(control("连接").bottom() < location.top());
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("library-scrolled.png"))
+        .unwrap();
+    scroll.set_offset(Point::default());
+    w.draw(c).clear(c);
+    check_help(view, w, c, root, true);
     press(w, c, "列表视图");
     assert_eq!(control("host-icon-0").left(), control("host-icon-1").left());
     w.render_to_image()
@@ -607,6 +856,18 @@ fn check_compact_library(
     });
     c.set_reduce_motion(reduced);
     w.draw(c).clear(c);
+}
+
+fn check_window_controls(w: &Window) {
+    let side = w.pixel_snap(px(views::TITLE_BAR_HEIGHT));
+    let mut right = w.pixel_snap(w.viewport_size().width);
+    for id in ["关闭窗口", "最大化或还原", "最小化"] {
+        let button = control(id);
+        assert_eq!(button.size, size(side, side), "{id}");
+        assert_eq!(button.top(), px(0.), "{id}");
+        assert_eq!(button.right(), right, "{id}");
+        right = button.left();
+    }
 }
 
 fn check_tab_hover(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
@@ -1220,6 +1481,16 @@ impl Rusth {
                         w.render_to_image().unwrap().save(path.join(format!("{name}.png"))).unwrap();
                     }
                     eprintln!("step {step}");
+                    if matches!(step, 0 | 20) {
+                        check_window_controls(w);
+                    }
+                    if step == 0 {
+                        w.simulate_mouse_move(control("关闭窗口").center(), c);
+                        w.draw(c).clear(c);
+                        w.render_to_image().unwrap().save(path.join("close-hover.png")).unwrap();
+                        press(w,c,"帮助");
+                        press(w,c,"返回连接库");
+                    }
                     if step == 11 {
                         check_about(&weak.upgrade().unwrap(), w, c, &path, "about");
                         check_latency(&weak.upgrade().unwrap(), w, c, &path);
@@ -1238,6 +1509,7 @@ impl Rusth {
                     }
                     if step == 15 { press(w, c, "清空搜索内容"); }
                     if step == 20 {
+                        check_about(&weak.upgrade().unwrap(), w, c, &path, "about-compact");
                         check_compact_library(&weak.upgrade().unwrap(), w, c, &path);
                     }
                     if step == 26 {
@@ -1293,7 +1565,7 @@ impl Rusth {
                                 assert!(t.term.online && t.files.iter().any(|e|e.name=="welcome.txt"));
                                 assert!(t.latency_ms.is_some());
                                 assert_eq!(t.term.markers.len(), 4);
-                                assert_eq!(a.prefs.history.iter().map(|v|v.command.as_str()).collect::<Vec<_>>(), ["date", "whoami", "ls", "pwd"]);
+                                assert_eq!(a.commands().iter().map(|v|v.command.as_str()).collect::<Vec<_>>(), ["date", "whoami", "ls", "pwd"]);
                                 assert!(t.term.selection().is_none());
                                 a.toast = None;
                                 a.terminal().unwrap().hover = Some(2);
@@ -1303,7 +1575,7 @@ impl Rusth {
                                 a.prefs.theme = 3;
                                 assert!(!a.prefs.parent_single_click);
                             }
-                            12 => assert!(matches!(a.popup, Some((Popup::Settings, MenuAnchor::Button(_))))),
+                            12 => assert!(matches!(a.popup, Some((Popup::Settings(None), MenuAnchor::Button(_))))),
                             13 => {
                                 assert!(a.prefs.parent_single_click);
                                 assert_eq!(a.p.fg, 0xebdbb2);
@@ -1508,7 +1780,29 @@ impl Rusth {
                             w.draw(c).clear(c);
                         }
                         12 => {
-                            // Theme order: Midnight, Dark Pine, Sandalwood, Morning Mountain.
+                            assert!(CONTROLS.with_borrow(|v| !v.contains_key("断开当前会话")));
+                            press(w, c, "命令间隔");
+                            w.render_to_image().unwrap().save(path.join("settings-expanded.png")).unwrap();
+                            press(w, c, "光标样式");
+                            assert!(CONTROLS.with_borrow(|v| !v.contains_key("渐淡") && v.contains_key("竖线")));
+                            w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+                            w.draw(c).clear(c);
+                            assert!(CONTROLS.with_borrow(|v| !v.contains_key("竖线")));
+                            press(w, c, "选择主题");
+                            w.render_to_image().unwrap().save(path.join("light-themes.png")).unwrap();
+                            for row in theme::DISPLAY_ORDER.chunks(2) {
+                                let first = control(theme::THEMES[row[0]].0);
+                                assert_eq!(first.size, control("星云").size);
+                                if let [_, right] = row {
+                                    let second = control(theme::THEMES[*right].0);
+                                    assert_eq!(first.top(), second.top());
+                                    assert!(first.right() < second.left());
+                                }
+                            }
+                            press(w, c, "星云");
+                            assert_eq!(Prefs::load(&path).unwrap().theme, 4);
+                            w.draw(c).clear(c);
+                            w.render_to_image().unwrap().save(path.join("nebula-settings.png")).unwrap();
                             press(w, c, "墨松");
                             assert_eq!(Prefs::load(&path).unwrap().theme, 1);
                             w.draw(c).clear(c);
@@ -1517,6 +1811,8 @@ impl Rusth {
                             assert_eq!(Prefs::load(&path).unwrap().theme, 2);
                             w.draw(c).clear(c);
                             w.render_to_image().unwrap().save(path.join("gruvbox-settings.png")).unwrap();
+                            press(w, c, "返回设置");
+                            press(w, c, "返回上一级");
                             press(w, c, "单击");
                             w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
                         }

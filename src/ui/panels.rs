@@ -177,19 +177,15 @@ impl Rusth {
             .sidebar_width()
             .min(f32::from(w.viewport_size().width) * 0.56)
     }
-    pub(super) fn workspace(
-        &self,
-        t: &Session,
-        show_badge: bool,
-        w: &Window,
-        cx: &Context<Self>,
-    ) -> Div {
+    pub(super) fn workspace(&self, t: &Session, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         let id = t.id;
         let width = f32::from(w.viewport_size().width);
         let sw = self.sidebar_width(w);
         let narrow = width - sw < 412.;
         let side = self.prefs.sidebar && t.agent.is_none();
+        let badge_allowed = t.term.online && !(side && narrow);
+        let show_badge = badge_allowed && t.term.has_badge_space();
         let view = cx.entity();
         let show_minimap = t.term.markers.len() > 2 && !t.term.alt();
         let margin = px(20.);
@@ -261,7 +257,8 @@ impl Rusth {
                         if let Some(t) = a.sessions.iter_mut().find(|t| t.id == id) {
                             let resized = bounds != t.term.rect;
                             t.term.paint(bounds, &a.prefs, a.p, focused, w, c);
-                            if resized || show_badge != t.term.has_badge_space() {
+                            if resized || (badge_allowed && show_badge != t.term.has_badge_space())
+                            {
                                 c.notify();
                             }
                         }
@@ -420,6 +417,14 @@ impl Rusth {
                     .occlude(),
             );
         }
+        if t.term.prediction.panel_open() {
+            host = host.child(
+                self.prediction_list(t, w, cx)
+                    .absolute()
+                    .ml(margin)
+                    .mt(px(14.)),
+            );
+        }
         let mut workspace = row()
             .relative()
             .size_full()
@@ -455,6 +460,109 @@ impl Rusth {
                 )
         }
         workspace
+    }
+    fn prediction_list(&self, t: &Session, w: &Window, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let term = &t.term;
+        let pred = &term.prediction;
+        let (x, y) = term.cursor_offset();
+        let width = f32::from(term.rect.size.width).min(488.);
+        let visible = pred.visible_rows();
+        let height = 32. * visible.len() as f32 + 42.;
+        let bottom = y + term.lh + 5.;
+        let top = if bottom + height <= f32::from(term.rect.size.height) {
+            bottom
+        } else {
+            (y - height - 16.).max(0.)
+        };
+        let mut panel = floating_panel(p)
+            .w(px(width))
+            .on_scroll(cx.listener(|a, e: &ScrollEvent, _, c| {
+                if let Some(t) = a.terminal() {
+                    t.scroll_predictions(e);
+                    c.stop_propagation();
+                    c.notify();
+                }
+            }))
+            .top(px(top))
+            .left(px(x.min((f32::from(term.rect.size.width) - width).max(0.))))
+            .border_1()
+            .border_color(rgb(p.edge))
+            .p(px(5.));
+        for i in visible {
+            let item = &pred.rows()[i];
+            let active = pred.selected == i;
+            let id = t.id;
+            let command = item.command.clone();
+            let preview = SharedString::from(command.clone());
+            let text = StyledText::new(command.clone()).with_highlights([(
+                0..pred.prefix().len(),
+                HighlightStyle {
+                    color: Some(rgb(p.accent).into()),
+                    ..Default::default()
+                },
+            )]);
+            panel = panel.child(
+                action(
+                    cx,
+                    SharedString::from(format!("prediction-{i}")),
+                    move |a, w, _| {
+                        if a.active == id && a.prefs.autocomplete && a.focus.is_focused(w) {
+                            if let Some(t) = a.terminal() {
+                                t.click_prediction(i, &command);
+                            }
+                        }
+                    },
+                )
+                .h(px(32.))
+                .flex_shrink_0()
+                .gap(px(12.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .when(preview.chars().count() > 32, |r| {
+                    r.tooltip(move |_, c| c.new(|_| Hint(preview.clone(), p)).into())
+                })
+                .when(active, |r| r.bg(rgb(p.selected)))
+                .when(!active, |r| r.hover(move |s| s.bg(rgb(p.hover))))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(crate::terminal::terminal_font(w))
+                        .text_size(px(14.))
+                        .text_color(rgb(p.text))
+                        .child(text),
+                )
+                .child(label(item.label, 12., if active { p.text } else { p.dim }).flex_shrink_0()),
+            );
+        }
+        panel.child(
+            row()
+                .h(px(30.))
+                .px(px(10.))
+                .justify_between()
+                .child(label(
+                    if pred.querying() {
+                        "正在查询远端…    Esc 取消"
+                    } else if pred.rows().is_empty() {
+                        "没有匹配的远端候选    Esc 隐藏"
+                    } else {
+                        "↑ ↓ 选择    → 补全    Esc 隐藏"
+                    },
+                    12.,
+                    p.dim,
+                ))
+                .child(label(
+                    if pred.rows().len() > 7 {
+                        format!("{}/{}    F2 行内", pred.selected + 1, pred.rows().len())
+                    } else {
+                        "F2 行内".to_owned()
+                    },
+                    12.,
+                    p.dim,
+                )),
+        )
     }
     fn sidebar(&self, t: &Session, width: f32, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
@@ -521,7 +629,7 @@ impl Rusth {
                 .child(self.menu_button(cx, "更多远程文件操作", "ellipsis", Popup::Files))
         } else {
             header = header.child(self.ib(cx, "添加常用命令", "plus", false, |a, w, c| {
-                a.show(Modal::Snippet(None), w, c)
+                a.show(Modal::Snippet(a.active, None), w, c)
             }))
         }
         let mut panel = col()
@@ -1220,6 +1328,7 @@ impl Rusth {
     }
     fn command_panel(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.p;
+        let id = self.active;
         let query = self.filter.read(cx).content.trim().to_lowercase();
         let mut list = col()
             .id("command-panel")
@@ -1229,8 +1338,7 @@ impl Rusth {
             .px(px(8.))
             .pb(px(8.));
         let mut entries = self
-            .prefs
-            .history
+            .commands()
             .iter()
             .filter(|e| query.is_empty() || e.command.to_lowercase().contains(&query))
             .collect::<Vec<_>>();
@@ -1290,6 +1398,9 @@ impl Rusth {
                             "corner-down-left",
                             false,
                             move |a, w, c| {
+                                if a.active != id {
+                                    return;
+                                }
                                 w.focus(&a.focus, c);
                                 a.send(&format!("{send}\r"))
                             },
@@ -1315,6 +1426,9 @@ impl Rusth {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |a, e: &MouseDownEvent, _, c| {
+                            if a.active != id {
+                                return;
+                            }
                             a.popup = Some((
                                 Popup::Command(cmd.to_string()),
                                 MenuAnchor::Pointer(e.position),
@@ -1325,6 +1439,9 @@ impl Rusth {
                     )
                     .child(
                         action(cx, "insert-command", move |a, w, c| {
+                            if a.active != id {
+                                return;
+                            }
                             w.focus(&a.focus, c);
                             a.paste(insert.to_string(), w, c)
                         })

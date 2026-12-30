@@ -1,5 +1,6 @@
 use crate::input::InputColors;
 use gpui::WindowAppearance;
+use std::sync::LazyLock;
 
 // Settings store the index. Profiles written by released builds carry the old
 // 系统/深色/浅色/灰色 indices; prefs::load maps them to this order once.
@@ -8,16 +9,41 @@ pub(super) const THEMES: &[(&str, Palette)] = &[
     ("墨松", DARK),
     ("檀木", GRUVBOX_DARK),
     ("晨山", LIGHT),
+    ("星云", NEBULA),
 ];
 
+// Only sort the picker. Existing settings refer to positions in THEMES.
+pub(super) static DISPLAY_ORDER: LazyLock<Vec<usize>> = LazyLock::new(|| {
+    let mut order: Vec<_> = (0..THEMES.len()).collect();
+    let brightness = |i: usize| luminance(THEMES[i].1.term);
+    order.sort_by(|&a, &b| brightness(a).total_cmp(&brightness(b)));
+    order
+});
+
+fn luminance(color: u32) -> f32 {
+    let channel = |shift: u32| {
+        let c = ((color >> shift) & 255) as f32 / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+pub(super) fn resolved_index(index: usize, appearance: WindowAppearance) -> usize {
+    if index < THEMES.len() {
+        return index;
+    }
+    match appearance {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => 1,
+        _ => 3,
+    }
+}
+
 pub(super) fn resolve(index: usize, appearance: WindowAppearance) -> Palette {
-    THEMES.get(index).map_or_else(
-        || match appearance {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => DARK,
-            _ => LIGHT,
-        },
-        |&(_, p)| p,
-    )
+    THEMES[resolved_index(index, appearance)].1
 }
 
 // Share one immutable palette between the UI, terminal drawing and OSC color queries.
@@ -55,7 +81,6 @@ pub struct Colors {
     pub(super) popup: u32,
     pub(super) field: u32,
     pub(super) online: u32,
-    pub(super) latency: u32,
     pub(super) hover: u32,
     pub(super) selected: u32,
     pub(super) line: u32,
@@ -129,7 +154,6 @@ pub const DARK: Palette = &Colors {
     popup: 0x232c2a,
     field: 0x171d1c,
     online: 0x96caa4,
-    latency: 0x222a28,
     hover: 0x303836,
     selected: 0x334a43,
     line: 0x37403e,
@@ -191,7 +215,6 @@ pub const LIGHT: Palette = &Colors {
     popup: 0xf2f4ec,
     field: 0xe1e6df,
     online: 0x37704e,
-    latency: 0xd9dad1,
     hover: 0xcfd9d1,
     selected: 0xc3d9ce,
     line: 0xb9c2b9,
@@ -253,7 +276,6 @@ pub const GRUVBOX_DARK: Palette = &Colors {
     popup: 0x413c38,
     field: 0x2c2a29,
     online: 0xb2c88f,
-    latency: 0x333130,
     hover: 0x49423d,
     selected: 0x445652,
     line: 0x5b534d,
@@ -331,7 +353,6 @@ pub const MIDNIGHT: Palette = &Colors {
     popup: 0x282d37,
     field: 0x191e27,
     online: 0x81ae9e,
-    latency: 0x1d2027,
     hover: 0x303642,
     selected: 0x354763,
     line: 0x323741,
@@ -356,23 +377,100 @@ pub const MIDNIGHT: Palette = &Colors {
     },
 };
 
+const NEBULA_BACKGROUND: u32 = 0x121314;
+const NEBULA_FRAME: u32 = 0x191a1b;
+const NEBULA_SURFACE: u32 = 0x202122;
+const NEBULA_ACCENT: u32 = 0x297aa0;
+const NEBULA_CYAN: u32 = 0x89b6b2;
+const NEBULA_SWITCH: SwitchColors = SwitchColors {
+    track: NEBULA_BACKGROUND,
+    selected: 0x244456,
+};
+pub const NEBULA: Palette = &Colors {
+    term: NEBULA_BACKGROUND,
+    fg: 0xd6d9dc,
+    bright_fg: 0xf1f4f6,
+    dim_fg: 0x93999f,
+    ansi: [
+        NEBULA_BACKGROUND,
+        0xff8585,
+        0x8bdba0,
+        0xf0c674,
+        0x83aff7,
+        0xa69bc7,
+        NEBULA_CYAN,
+        0xd6d9dc,
+        0x788089,
+        0xffa5a5,
+        0xabedbd,
+        0xffdf97,
+        0xa6caff,
+        0xc3b9df,
+        0xa5d1cb,
+        0xf1f4f6,
+    ],
+    dim_ansi: Some([
+        0x393c3f, 0xb76464, 0x679f76, 0xae9057, 0x6281b4, 0x81799a, 0x698c89, 0x93999f,
+    ]),
+    divider: 0x2d3033,
+    accent: NEBULA_ACCENT,
+    selection_opacity: 0x66 as f32 / 255.,
+    accent_hover: 0x246e91,
+    bg: NEBULA_BACKGROUND,
+    bar: NEBULA_FRAME,
+    bar_text: 0xe3e6e9,
+    logo_prompt: NEBULA_ACCENT,
+    tab_bg: 0x213642,
+    tab_hover: 0x2a2c2e,
+    tab_accent: NEBULA_ACCENT,
+    sidebar_bg: NEBULA_FRAME,
+    sidebar_switch: NEBULA_SWITCH,
+    settings_switch: NEBULA_SWITCH,
+    surface: NEBULA_SURFACE,
+    raised: 0x2d3033,
+    popup: NEBULA_SURFACE,
+    field: NEBULA_BACKGROUND,
+    online: NEBULA_CYAN,
+    hover: 0x2d3033,
+    selected: 0x203e4c,
+    line: 0x383b3e,
+    edge: 0x646b71,
+    text: 0xe3e6e9,
+    dim: 0xb7bec5,
+    quiet: 0x9ca4ac,
+    bad: 0xff8585,
+    warn: 0xf0c674,
+    info: NEBULA_CYAN,
+    soft: 0x1c2c34,
+    ink: 0xffffff,
+    danger_ink: NEBULA_BACKGROUND,
+    folder: NEBULA_CYAN,
+    image: 0xa69bc7,
+    filename: 0xd6d9dc,
+    overlay: 0x08090ab5,
+    input: InputColors {
+        cursor: NEBULA_ACCENT,
+        selection: (NEBULA_ACCENT << 8) | 0x66,
+        placeholder: 0x93999f,
+    },
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn interface_text_stays_legible_across_themes() {
-        fn luminance(color: u32) -> f32 {
-            let channel = |shift: u32| {
-                let c = ((color >> shift) & 255) as f32 / 255.;
-                if c <= 0.04045 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    fn picker_orders_terminal_backgrounds_from_dark_to_light() {
+        let mut indices = DISPLAY_ORDER.clone();
+        indices.sort_unstable();
+        assert_eq!(indices, (0..THEMES.len()).collect::<Vec<_>>());
+        for pair in DISPLAY_ORDER.windows(2) {
+            assert!(luminance(THEMES[pair[0]].1.term) <= luminance(THEMES[pair[1]].1.term));
         }
+    }
+
+    #[test]
+    fn interface_text_stays_legible_across_themes() {
         for &(name, p) in THEMES {
             for (text, bg) in [
                 (p.text, p.tab_bg),
@@ -382,7 +480,6 @@ mod tests {
                 (p.quiet, p.surface),
                 (p.quiet, p.hover),
                 (p.quiet, p.sidebar_bg),
-                (p.quiet, p.latency),
                 (p.quiet, p.popup),
                 (p.input.placeholder, p.field),
                 (p.bad, p.popup),
@@ -411,6 +508,7 @@ mod tests {
             assert_eq!(resolve(1, appearance).term, DARK.term);
             assert_eq!(resolve(2, appearance).term, GRUVBOX_DARK.term);
             assert_eq!(resolve(3, appearance).term, LIGHT.term);
+            assert_eq!(resolve(4, appearance).term, NEBULA.term);
             assert_eq!(resolve(usize::MAX, appearance).term, system.term);
         }
     }

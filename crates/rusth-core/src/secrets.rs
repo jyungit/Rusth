@@ -29,7 +29,7 @@ mod windows {
                 &mut output,
             )
         };
-        if ok == 0 {
+        if ok == 0 || output.pbData.is_null() {
             return Err(CoreError::Dpapi("CryptProtectData 加密失败".into()));
         }
         let result =
@@ -50,7 +50,7 @@ mod windows {
         let ok = unsafe {
             CryptUnprotectData(&input, null_mut(), null(), null(), null(), 0, &mut output)
         };
-        if ok == 0 {
+        if ok == 0 || output.pbData.is_null() {
             return Err(CoreError::Dpapi(
                 "CryptUnprotectData 解密失败；凭据可能属于其他 Windows 用户".into(),
             ));
