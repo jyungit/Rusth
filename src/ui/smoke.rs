@@ -881,7 +881,7 @@ fn check_tab_hover(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
     let scale = image.width() as f32 / f32::from(w.viewport_size().width);
     let pixel = |x: Pixels| (f32::from(x) * scale).round() as u32;
     let (left, right, y) = (pixel(tab.left()), pixel(tab.right()), pixel(tab.center().y));
-    let hover = image.get_pixel(pixel(tab.left() + px(5.)), y);
+    let hover = image.get_pixel(pixel(tab.left() + px(11.)), y);
     assert_ne!(hover, image.get_pixel(0, y));
     let outside = |x: &u32| image.get_pixel(*x, y) != hover;
     let before = (left..right).take_while(outside).count();
@@ -890,17 +890,62 @@ fn check_tab_hover(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
         before > 0 && before.abs_diff(after) <= 1,
         "Unequal tab hover margins: {before} vs {after}"
     );
-    let active_fill = view.read(c).p.tab_bg.to_be_bytes();
+    let active_fill = view.read(c).p.term.to_be_bytes();
     let center = pixel(active.center().x);
-    for inset in [10., 11., 12.] {
-        let y = pixel(active.bottom() - px(inset));
+    let bar = image.get_pixel(0, y);
+    let top = pixel(w.pixel_snap(px(6.)));
+    assert_eq!(image.get_pixel(center, top - 1), bar);
+    for y in [top, pixel(active.bottom()) - 1, pixel(active.bottom())] {
         assert_eq!(image.get_pixel(center, y).0[..3], active_fill[1..]);
     }
     assert_ne!(hover.0[..3], active_fill[1..]);
-    assert_eq!(
-        image.get_pixel(center, pixel(active.bottom() - px(2.))),
-        image.get_pixel(0, y)
-    );
+    for edge in [active.left() + px(5.), active.right() - px(5.)] {
+        assert_eq!(
+            image.get_pixel(pixel(edge), pixel(active.bottom()) - 1).0[..3],
+            active_fill[1..]
+        );
+    }
+    let dot = control(&format!("tab-dot-{}", view.read(c).active));
+    assert!(pixel(dot.center().y).abs_diff(y) <= 1);
+}
+
+fn check_tab_scroll(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    let names = view.update(c, |a, c| {
+        let names = a
+            .sessions
+            .iter_mut()
+            .map(|s| {
+                std::mem::replace(
+                    &mut s.c.name,
+                    "长名称测试 · 开发环境 · 新加坡数据同步服务".into(),
+                )
+            })
+            .collect::<Vec<_>>();
+        a.select(a.sessions[1].id, w, c);
+        names
+    });
+    for index in [1, 0] {
+        if index == 0 {
+            view.update(c, |a, c| a.select(a.sessions[0].id, w, c));
+        }
+        w.draw(c).clear(c);
+        let tabs = &view.read(c).tab_scroll;
+        let active = tabs.bounds_for_item(index).unwrap() + tabs.offset();
+        assert!(tabs.max_offset().x > px(0.));
+        assert!(active.left() >= tabs.bounds().left() - px(0.1));
+        assert!(active.right() <= tabs.bounds().right() + px(0.1));
+        w.render_to_image()
+            .unwrap()
+            .save(root.join(format!("tabs-scroll-{index}.png")))
+            .unwrap();
+    }
+    view.update(c, |a, c| {
+        for (s, name) in a.sessions.iter_mut().zip(names) {
+            s.c.name = name;
+        }
+        c.notify();
+    });
+    w.draw(c).clear(c);
 }
 
 fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
@@ -916,7 +961,8 @@ fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         let image = w.render_to_image().unwrap();
         let scale = image.width() as f32 / f32::from(w.viewport_size().width);
         let pixel = |n: f32| (n * scale).round() as u32;
-        let bar = image.get_pixel(0, pixel(23.));
+        let middle = pixel(views::TITLE_BAR_HEIGHT / 2.);
+        let bar = image.get_pixel(0, middle);
         let t = &a.current().unwrap().term;
         let term_right = w.viewport_size().width
             - if open {
@@ -937,18 +983,18 @@ fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::
         let term = image.get_pixel(edge, image.height() - 1);
         assert_ne!(term, bar);
         let top_right = image.get_pixel(edge, pixel(views::TITLE_BAR_HEIGHT) + 1);
-        assert_eq!(top_right, if open { bar } else { term });
+        let sidebar = image.get_pixel(image.width() - 1, image.height() - 1);
+        assert_eq!(top_right, if open { sidebar } else { term });
         assert_eq!(image.get_pixel(0, pixel(views::TITLE_BAR_HEIGHT) + 1), term);
         if !open {
             image.save(root.join("sidebar-closed.png")).unwrap();
         }
         // Both states keep the same outline. Only the collapsed icon has a left chevron.
-        assert_eq!(image.get_pixel(pixel(x), pixel(12.)), bar);
-        let ink = |range: Range<u32>| {
-            range
-                .filter(|&x| image.get_pixel(x, pixel(23.)) != bar)
-                .count()
-        };
+        assert_eq!(
+            image.get_pixel(pixel(x), pixel(views::TITLE_BAR_HEIGHT / 2. - 11.)),
+            bar
+        );
+        let ink = |range: Range<u32>| range.filter(|&x| image.get_pixel(x, middle) != bar).count();
         let left = ink(pixel(x - 9.)..pixel(x));
         let right = ink(pixel(x)..pixel(x + 9.));
         (t.rect.size.width + map_width, left, right)
@@ -1525,7 +1571,11 @@ impl Rusth {
                         assert!(weak.upgrade().unwrap().read(c).prefs.sidebar);
                     }
                     if step == 38 { check_tab_hover(&weak.upgrade().unwrap(), w, c); }
-                    if step == 39 { check_sidebar(&weak.upgrade().unwrap(), w, c, &path); }
+                    if step == 39 {
+                        let view = weak.upgrade().unwrap();
+                        check_tab_scroll(&view, w, c, &path);
+                        check_sidebar(&view, w, c, &path);
+                    }
                     if step == 41 { check_path_dropdown(&weak.upgrade().unwrap(), w, c, &path); }
                     if step == 57 {
                         let view = weak.upgrade().unwrap();

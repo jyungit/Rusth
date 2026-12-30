@@ -1,7 +1,27 @@
 use super::controls::*;
 use super::*;
 
-pub(super) const TITLE_BAR_HEIGHT: f32 = 46.;
+pub(super) const TITLE_BAR_HEIGHT: f32 = 42.;
+
+// Two quarter-circle cutouts join the selected tab to the surface below.
+fn selected_tab(surface: Div, fill: u32, radius: Pixels) -> Div {
+    const LEFT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M0 8A8 8 0 0 0 8 0V8Z"/></svg>"#;
+    const RIGHT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M0 0A8 8 0 0 0 8 8H0Z"/></svg>"#;
+    let corner = |data: &'static [u8]| {
+        svg()
+            .data(data)
+            .absolute()
+            .bottom_0()
+            .size(radius)
+            .text_color(rgb(fill))
+    };
+    surface
+        .bottom_0()
+        .rounded_t(radius)
+        .bg(rgb(fill))
+        .child(corner(LEFT).left(-radius))
+        .child(corner(RIGHT).right(-radius))
+}
 
 fn latency_label(ms: Option<u64>, p: Palette) -> (String, u32) {
     match ms {
@@ -159,24 +179,31 @@ impl Rusth {
                     })
                 }
             });
-        let item_height = |inset| content_height - w.pixel_snap(px(inset)) * 2.;
-        let button_height = item_height(7.);
-        let tab_inset = w.pixel_snap(px(8.));
+        let button_height = content_height - w.pixel_snap(px(6.)) * 2.;
+        let tab_inset = w.pixel_snap(px(6.));
+        let radius = w.pixel_snap(px(8.));
         let half_gap = w.pixel_snap(px(2.));
+        let selected_fill = match self.current() {
+            None => p.bg,
+            Some(t) if t.agent.is_some() => p.sidebar_bg,
+            Some(_) => p.term,
+        };
         let tab = |key: ElementId, id: Id| {
             let active = self.active == id;
-            // Keep the whole tab clickable, including the space around the rounded background.
+            // Only inset the background. The dot, label and close button stay centered
+            // on the full bar, independent of the selected background's top inset.
             let surface = div()
                 .absolute()
                 .top(tab_inset)
-                .bottom(tab_inset)
                 .left(half_gap)
-                .right(half_gap)
-                .rounded(px(9.));
+                .right(half_gap);
             let surface = if active {
-                surface.bg(rgb(p.tab_bg))
+                selected_tab(surface, selected_fill, radius)
             } else {
-                surface.group_hover("title-tab", move |s| s.bg(rgb(p.tab_hover)))
+                surface
+                    .bottom(tab_inset - px(1.))
+                    .rounded(px(6.))
+                    .group_hover("title-tab", move |s| s.bg(rgb(p.tab_hover)))
             };
             action(cx, key, move |a, w, c| a.select(id, w, c))
                 .group("title-tab")
@@ -191,14 +218,23 @@ impl Rusth {
                 .hover(move |s| s.text_color(rgb(p.text)))
                 .child(surface)
         };
+        // Keep the scrollable strip over the terminal, including the flared corners.
+        let reserved = if self.prefs.sidebar && self.current().is_some_and(|t| t.agent.is_none()) {
+            (self.sidebar_width(w) + 200.).max(486.)
+        } else if task.is_some() {
+            486. + 174.
+        } else {
+            486.
+        };
+        let strip_width = (w.viewport_size().width - px(reserved)).max(px(120.));
+        let corner_overhang = radius - half_gap;
+        // Allow room for both corners, padding, two gaps, the dot and close button.
+        let name_width = (strip_width - radius * 2. - px(24. + 16. + 6. + 18.)).min(px(180.));
         let mut tabs = row()
             .id("tabs")
             .track_scroll(&self.tab_scroll)
             .min_w_0()
-            .max_w(
-                (w.viewport_size().width - px(486.) - px(if task.is_some() { 174. } else { 0. }))
-                    .max(px(120.)),
-            )
+            .max_w(strip_width)
             .overflow_x_scroll();
         for (index, s) in self.sessions.iter().enumerate() {
             let id = s.id;
@@ -219,39 +255,55 @@ impl Rusth {
             } else if n > 0 {
                 name += &format!(" #{}", n + 1)
             }
+            let button = tab(("tab", id).into(), id)
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |a, e: &MouseDownEvent, _, c| {
+                        a.popup = Some((Popup::Tab(id), MenuAnchor::Pointer(e.position)));
+                        c.notify()
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |a, _, w, c| a.request_close(id, w, c)),
+                )
+                .child(
+                    div()
+                        .mt(px(2.))
+                        .child(motion::status_dot(s, self.active == id, p)),
+                )
+                .child(div().mt(px(2.)).max_w(name_width).truncate().child(name))
+                .child(
+                    self.ib(cx, "关闭标签页", "x", false, move |a, w, c| {
+                        a.request_close(id, w, c)
+                    })
+                    .size(px(18.))
+                    .mt(px(2.))
+                    .when(id != self.active, |b| {
+                        b.opacity(0.).group_hover("title-tab", |s| s.opacity(1.))
+                    }),
+                );
+            // scroll_to_item reveals the entire outline. Only the transparent
+            // margins overlap, so adjacent buttons keep separate hit targets.
             tabs = tabs.child(
-                tab(("tab", id).into(), id)
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |a, e: &MouseDownEvent, _, c| {
-                            a.popup = Some((Popup::Tab(id), MenuAnchor::Pointer(e.position)));
-                            c.notify()
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |a, _, w, c| a.request_close(id, w, c)),
-                    )
-                    .child(motion::status_dot(s, self.active == id, p))
-                    .child(div().max_w(px(180.)).truncate().child(name))
-                    .child(
-                        self.ib(cx, "关闭标签页", "x", false, move |a, w, c| {
-                            a.request_close(id, w, c)
-                        })
-                        .size(px(18.))
-                        .when(id != self.active, |b| {
-                            b.opacity(0.).group_hover("title-tab", |s| s.opacity(1.))
-                        }),
-                    ),
-            )
+                row()
+                    .flex_shrink_0()
+                    .px(corner_overhang)
+                    .when(index > 0, |item| item.ml(-corner_overhang * 2.))
+                    .child(button),
+            );
         }
         let vault = tab("vault".into(), 0)
-            .child(ico("layout-grid", 14., p.dim).when_else(
-                self.active == 0,
-                |icon| icon.text_color(rgb(p.tab_accent)),
-                |icon| icon.group_hover("title-tab", move |s| s.text_color(rgb(p.text))),
-            ))
-            .child("连接库");
+            .child(
+                div()
+                    .mt(px(2.))
+                    .child(ico("layout-grid", 14., p.dim).when_else(
+                        self.active == 0,
+                        |icon| icon.text_color(rgb(p.tab_accent)),
+                        |icon| icon.group_hover("title-tab", move |s| s.text_color(rgb(p.text))),
+                    )),
+            )
+            .child(div().mt(px(2.)).child("连接库"));
         let caption_button = |button: Stateful<Div>| button.size(content_height).rounded(px(0.));
         let window_controls = row()
             .flex_shrink_0()
@@ -286,7 +338,7 @@ impl Rusth {
                 },
             )));
         row()
-            .h(px(TITLE_BAR_HEIGHT))
+            .h(content_height)
             .flex_shrink_0()
             .pl(px(15.))
             .gap(w.pixel_snap(px(4.)))

@@ -344,7 +344,7 @@ impl Rusth {
             .flex_shrink_0()
             .px(px(14.))
             .gap(px(9.))
-            .bg(rgb(p.bar))
+            .bg(rgb(p.sidebar_bg))
             .child(ico("terminal", 16., color))
             .child(label("Agent", 13., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(label(status, 12., color).min_w_0().truncate());
