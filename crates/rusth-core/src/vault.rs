@@ -140,7 +140,9 @@ impl Vault {
                     passphrase: input.passphrase.clone().or(previous.passphrase),
                 },
             };
-            let has_secret = credential.password.is_some() || credential.key_path.is_some();
+            let has_secret = credential.password.is_some()
+                || credential.key_path.is_some()
+                || credential.passphrase.is_some();
             has_secret
                 .then(|| secrets::protect(&serde_json::to_string(&credential)?))
                 .transpose()?
@@ -372,6 +374,39 @@ mod tests {
             vault.reveal_secret(&saved.id).unwrap_err().to_string(),
             "此连接没有可显示的已保存凭据"
         );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn default_identity_passphrase_respects_save_preference_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.json");
+        for save_secret in [true, false] {
+            let mut vault = Vault::open(&path).await.unwrap();
+            let input = ConnectionInput {
+                id: None,
+                name: "Host".into(),
+                host: "test.example".into(),
+                port: 22,
+                username: "tester".into(),
+                auth_method: AuthMethod::PrivateKey,
+                password: None,
+                key_path: None,
+                passphrase: Some("test phrase".into()),
+                save_secret,
+                shell_integration: Default::default(),
+            };
+            let id = vault.save(&input).await.unwrap().id;
+            let reopened = Vault::open(&path).await.unwrap();
+            assert_eq!(reopened.get(&id).unwrap().has_saved_secret, save_secret);
+            assert_eq!(
+                reopened.reveal_secret(&id).ok().map(|s| s.value),
+                save_secret.then(|| "test phrase".to_owned())
+            );
+            assert!(!std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("test phrase"));
+        }
     }
 
     #[test]

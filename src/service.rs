@@ -6,7 +6,7 @@ use crate::{
 use async_channel::Sender;
 use rusth_core::{
     sftp,
-    ssh::{KnownHosts, Sessions, SshSession},
+    ssh::{KnownHosts, NameQuery, Sessions, SshSession},
     *,
 };
 use std::result::Result;
@@ -40,11 +40,76 @@ pub enum Inspection {
     Properties(String, RemoteProperties),
     Delete(Vec<String>, usize, usize),
 }
+pub enum Lookup {
+    Directory { path: String, fragment: String },
+    Names(NameQuery),
+}
+pub enum Suggestions {
+    Directory(DirectoryMatches),
+    Names(NameQuery, Vec<String>),
+}
+// These partial, name-only results must never replace the file browser's
+// complete directory snapshots.
+pub struct DirectoryMatches {
+    pub path: String,
+    pub fragment: String,
+    pub entries: Vec<(String, bool)>,
+}
+impl DirectoryMatches {
+    async fn read(sftp: &Arc<sftp::SftpSession>, path: String, fragment: String) -> Option<Self> {
+        let mut entries = Vec::new();
+        let mut links = tokio::task::JoinSet::new();
+        // Let read_dir close its server-side handle. For /usr/bin and similar
+        // directories, avoid a sequential round trip for every symlink.
+        for file in sftp.read_dir(&path).await.ok()? {
+            let raw = file.file_name();
+            let Ok(name) = std::str::from_utf8(raw.as_bytes()) else {
+                continue;
+            };
+            if !name.starts_with(&fragment)
+                || name.starts_with('-')
+                || (name.starts_with('.') && !fragment.starts_with('.'))
+                || name.contains('/')
+                || name.chars().any(char::is_control)
+            {
+                continue;
+            }
+            if file.file_type().is_symlink() && links.len() < 8 {
+                let sftp = sftp.clone();
+                let index = entries.len();
+                let target = file.path();
+                links.spawn(async move {
+                    let directory = sftp.metadata(target).await.is_ok_and(|m| m.is_dir());
+                    (index, directory)
+                });
+            }
+            entries.push((name.to_owned(), file.file_type().is_dir()));
+            if entries.len() == 4096 {
+                break;
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(result) = links.join_next().await {
+                if let Ok((index, directory)) = result {
+                    entries[index].1 = directory;
+                }
+            }
+        })
+        .await;
+        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Some(Self {
+            path,
+            fragment,
+            entries,
+        })
+    }
+}
 pub enum Msg {
     Agent(uuid::Uuid, uuid::Uuid, crate::agent::Event),
     Ssh(Id, SessionEvent),
-    Connected(Id, mpsc::UnboundedSender<Input>),
+    Connected(Id, mpsc::UnboundedSender<Input>, Option<String>),
     Latency(Id, Option<u64>),
+    Suggestions(Id, uuid::Uuid, Option<Suggestions>),
     Trust(Id, HostKeyInfo, bool),
     Failed(Id, String),
     Saved(SaveResult),
@@ -229,7 +294,8 @@ impl AppState {
                 return Ok(());
             }
             let (input, mut rx) = mpsc::unbounded_channel();
-            if tx.try_send(Msg::Connected(id, input)).is_err() {
+            let scope = crate::prefs::command_scope(&c, &ssh.host_fingerprint);
+            if tx.try_send(Msg::Connected(id, input, Some(scope))).is_err() {
                 self.disconnect(id).await;
                 return Ok(());
             }
@@ -296,6 +362,19 @@ impl AppState {
         let canonical = s.canonicalize(&path).await?.to_string();
         let entries = sftp::list_remote_cancellable(&s, &canonical, cancel).await?;
         Ok((canonical, entries))
+    }
+    pub async fn lookup(&self, id: Id, query: Lookup) -> Option<Suggestions> {
+        let ssh = self.sessions.get(&id.to_string()).await.ok()?;
+        match query {
+            Lookup::Names(query) => {
+                let names = ssh.completion_names(&query).await?;
+                Some(Suggestions::Names(query, names))
+            }
+            Lookup::Directory { path, fragment } => {
+                let files = DirectoryMatches::read(&ssh.sftp, path, fragment).await?;
+                Some(Suggestions::Directory(files))
+            }
+        }
     }
     pub async fn job(
         &self,
@@ -364,10 +443,17 @@ impl AppState {
                         r.file_count
                     )));
                 }
-                format!("已上传 {} 个文件", r.file_count)
+                if r.skipped > 0 {
+                    format!(
+                        "已上传 {} 个文件，跳过 {} 个 Windows 设备名条目",
+                        r.file_count, r.skipped
+                    )
+                } else {
+                    format!("已上传 {} 个文件", r.file_count)
+                }
             }
             Job::Download(items) => {
-                let r = sftp::download_batch_cancellable(s, &items, &cancel, move |p| {
+                let r = sftp::download_batch_with_summary(s, &items, &cancel, move |p| {
                     let (text, value) = transfer_status(
                         "下载",
                         p.file_index,
@@ -378,13 +464,14 @@ impl AppState {
                     );
                     progress(text, value)
                 })
-                .await;
-                if matches!(r, Err(CoreError::Cancelled)) {
-                    return Ok(Completion::Cancelled(
-                        "已取消下载，已完成的文件保留在本地".into(),
-                    ));
+                .await?;
+                if r.cancelled {
+                    return Ok(Completion::Cancelled(format!(
+                        "已取消，已下载 {} 个文件",
+                        r.file_count
+                    )));
                 }
-                format!("已下载 {} 个文件", r?.file_count)
+                format!("已下载 {} 个文件", r.file_count)
             }
             Job::Drag(hwnd, entry) => {
                 let ok = virtual_drag::start(

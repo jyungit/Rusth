@@ -111,6 +111,18 @@ impl SftpHandler for Peer {
     fn unimplemented(&self) -> Self::Error {
         sftp_wire::StatusCode::OpUnsupported
     }
+    async fn realpath(&mut self, id: u32, path: String) -> Reply<sftp_wire::Name> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        let target = match path.as_str() {
+            "/cycle/back" => "/cycle",
+            "/aliases/one" | "/aliases/two" => "/shared",
+            _ => &path,
+        };
+        Ok(sftp_wire::Name {
+            id,
+            files: vec![sftp_wire::File::dummy(target)],
+        })
+    }
     async fn opendir(&mut self, id: u32, path: String) -> Reply<sftp_wire::Handle> {
         self.requests.fetch_add(1, Ordering::SeqCst);
         self.listed.remove(&path);
@@ -130,6 +142,10 @@ impl SftpHandler for Peer {
             return Err(sftp_wire::StatusCode::Eof);
         }
         let names = match handle {
+            path if path.starts_with("/deep") => vec![("nested", true)],
+            "/cycle" => vec![("back", true)],
+            "/aliases" => vec![("one", true), ("two", true)],
+            "/aliases/one" | "/aliases/two" => vec![],
             "/树" => vec![("空", true), ("sub", true)],
             "/树/sub" => vec![("test.bin", false)],
             "/树/空" => vec![],
@@ -142,7 +158,13 @@ impl SftpHandler for Peer {
             id,
             files: names
                 .into_iter()
-                .map(|(name, dir)| sftp_wire::File::new(name, attrs(dir)))
+                .map(|(name, dir)| {
+                    let mut metadata = attrs(dir);
+                    if matches!(handle, "/cycle" | "/aliases") {
+                        metadata.permissions = Some(0o120777);
+                    }
+                    sftp_wire::File::new(name, metadata)
+                })
                 .collect(),
         })
     }
@@ -163,10 +185,23 @@ impl SftpHandler for Peer {
         self.requests.fetch_add(1, Ordering::SeqCst);
         Ok(sftp_wire::Attrs {
             id,
-            attrs: attrs(matches!(
-                path.as_str(),
-                "/树" | "/树/sub" | "/树/空" | "/many" | "/many/sub" | "/many/empty"
-            )),
+            attrs: attrs(
+                path.starts_with("/deep")
+                    || matches!(
+                        path.as_str(),
+                        "/树"
+                            | "/树/sub"
+                            | "/树/空"
+                            | "/many"
+                            | "/many/sub"
+                            | "/many/empty"
+                            | "/cycle"
+                            | "/cycle/back"
+                            | "/aliases"
+                            | "/aliases/one"
+                            | "/aliases/two"
+                    ),
+            ),
         })
     }
     async fn lstat(&mut self, id: u32, path: String) -> Reply<sftp_wire::Attrs> {
@@ -573,6 +608,46 @@ fn virtual_directory_publishes_its_manifest_and_indexed_stream_after_release() -
         assert_eq!(gesture.requests.load(Ordering::SeqCst), requests);
         assert_eq!(data, bytes(0, SIZE));
         assert_eq!(gesture.drag.finish(release, DROPEFFECT_COPY), Ok(true));
+    }
+    Ok(())
+}
+
+#[test]
+fn download_and_drag_reject_cycles_but_allow_sibling_aliases() -> Result<()> {
+    let _gesture = SHELL_GESTURE.lock().unwrap_or_else(|e| e.into_inner());
+    let _ole = OleApartment::enter_drag_thread()?;
+    let local = tempfile::tempdir().unwrap();
+    for (path, failure) in [
+        ("/cycle", Some("目录循环")),
+        ("/deep", Some("超过 128 层")),
+        ("/aliases", None),
+    ] {
+        let gesture = Gesture::new(entry(path, Directory), None);
+        let transfer = &gesture.drag.transfer;
+        let dest = local.path().join(&path[1..]);
+        let item = rusth_core::DownloadItem {
+            remote_path: path.into(),
+            local_path: dest.to_string_lossy().into_owned(),
+            overwrite: false,
+        };
+        let batch = gesture._runtime.block_on(rusth_core::sftp::download_batch(
+            &transfer.session,
+            &[item],
+            |_| {},
+        ));
+        let staged = transfer.prepare_with(|_| Ok(false));
+        let published = transfer.payload.staging.path();
+        if let Some(message) = failure {
+            assert!(batch.unwrap_err().to_string().contains(message));
+            assert!(staged.unwrap_err().contains(message));
+            assert!(!dest.exists() && !published.exists());
+        } else {
+            batch.unwrap();
+            assert_eq!(staged, Ok(true));
+            for name in ["one", "two"] {
+                assert!(dest.join(name).is_dir() && published.join(name).is_dir());
+            }
+        }
     }
     Ok(())
 }

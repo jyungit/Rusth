@@ -282,6 +282,12 @@ pub async fn upload(
     result
 }
 
+#[derive(Default)]
+struct UploadPlan {
+    entries: Vec<UploadPlanEntry>,
+    skipped: usize,
+}
+
 struct UploadPlanEntry {
     local_path: PathBuf,
     remote_path: String,
@@ -297,7 +303,7 @@ async fn collect_upload_plan(
     display_name: String,
     overwrite: bool,
     cancel: &CancelFlag,
-    plan: &mut Vec<UploadPlanEntry>,
+    plan: &mut UploadPlan,
 ) -> Result<()> {
     // The user picked this path, so a path that cannot be described at all is
     // worth reporting.
@@ -314,23 +320,36 @@ async fn collect_upload_plan(
     .await
 }
 
-/// A child found by listing a folder. An entry the system refuses to describe
-/// is skipped rather than abandoning the folder: on Windows a name that is also
-/// a DOS device — `nul` for one — resolves to the device itself, so its metadata
-/// answers ERROR_INVALID_FUNCTION (os error 1), and such an entry has nothing to
-/// upload anyway. Every other failure — a link, a folder that cannot be listed —
-/// still stops the plan, because dropping those silently hides why files went
-/// missing.
+/// Windows can list a verbatim file named "nul" but a normal path resolves
+/// to the DOS device. Only skip that specific failure, and report the count.
 async fn collect_upload_child(
     local_path: &Path,
     remote_path: String,
     display_name: String,
     overwrite: bool,
     cancel: &CancelFlag,
-    plan: &mut Vec<UploadPlanEntry>,
+    plan: &mut UploadPlan,
 ) -> Result<()> {
-    let Ok(metadata) = tokio::fs::symlink_metadata(local_path).await else {
-        return Ok(());
+    let metadata = match tokio::fs::symlink_metadata(local_path).await {
+        Ok(metadata) => metadata,
+        #[cfg(windows)]
+        Err(error)
+            if error.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_INVALID_FUNCTION as i32)
+                && local_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(windows_device_name) =>
+        {
+            plan.skipped += 1;
+            return Ok(());
+        }
+        Err(error) => {
+            return Err(CoreError::Channel(format!(
+                "无法读取本地文件信息 {}：{error}",
+                local_path.display()
+            )))
+        }
     };
     Box::pin(collect_upload_entry(
         local_path,
@@ -351,7 +370,7 @@ async fn collect_upload_entry(
     display_name: String,
     overwrite: bool,
     cancel: &CancelFlag,
-    plan: &mut Vec<UploadPlanEntry>,
+    plan: &mut UploadPlan,
 ) -> Result<()> {
     // Listing a big folder takes long enough to be worth stopping here: a
     // cancel should not have to wait for the whole tree to be walked.
@@ -363,7 +382,7 @@ async fn collect_upload_entry(
         return Err(CoreError::Channel("不能递归上传重解析点".into()));
     }
     if metadata.is_dir() {
-        plan.push(UploadPlanEntry {
+        plan.entries.push(UploadPlanEntry {
             local_path: local_path.to_path_buf(),
             remote_path: remote_path.clone(),
             display_name: display_name.clone(),
@@ -394,7 +413,7 @@ async fn collect_upload_entry(
             .await?;
         }
     } else if metadata.is_file() {
-        plan.push(UploadPlanEntry {
+        plan.entries.push(UploadPlanEntry {
             local_path: local_path.to_path_buf(),
             remote_path,
             display_name,
@@ -441,12 +460,13 @@ pub async fn upload_batch(
     emit_progress: impl Fn(UploadBatchProgress) + Send + Sync + 'static,
 ) -> Result<UploadBatchResult> {
     // What a stopped batch reports back.
-    let stopped = |files: usize, bytes: u64| UploadBatchResult {
+    let stopped = |files: usize, bytes: u64, skipped: usize| UploadBatchResult {
         file_count: files,
         total_bytes: bytes,
+        skipped,
         cancelled: true,
     };
-    let mut plan = Vec::new();
+    let mut plan = UploadPlan::default();
     for item in items {
         let local_path = PathBuf::from(&item.local_path);
         let display_name = local_path
@@ -467,12 +487,16 @@ pub async fn upload_batch(
             // A cancel raised while a big folder was still being walked is a
             // clean stop as well: nothing has crossed yet.
             if matches!(error, CoreError::Cancelled) {
-                return Ok(stopped(0, 0));
+                return Ok(stopped(0, 0, plan.skipped));
             }
             return Err(error);
         }
     }
 
+    let UploadPlan {
+        entries: plan,
+        skipped,
+    } = plan;
     let planned_files = plan.iter().filter(|entry| !entry.directory).count();
     let planned_bytes = plan.iter().map(|e| e.size).sum();
     let emit_progress = Arc::new(emit_progress);
@@ -483,7 +507,7 @@ pub async fn upload_batch(
 
     for entry in plan {
         if cancel_requested(cancel) {
-            return Ok(stopped(uploaded_files, uploaded_bytes));
+            return Ok(stopped(uploaded_files, uploaded_bytes, skipped));
         }
         if entry.directory {
             ensure_remote_directory(sftp, &entry.remote_path).await?;
@@ -517,7 +541,9 @@ pub async fn upload_batch(
                 uploaded_files += 1;
                 uploaded_bytes += size;
             }
-            Err(CoreError::Cancelled) => return Ok(stopped(uploaded_files, uploaded_bytes)),
+            Err(CoreError::Cancelled) => {
+                return Ok(stopped(uploaded_files, uploaded_bytes, skipped))
+            }
             Err(error) => return Err(error),
         }
     }
@@ -525,18 +551,19 @@ pub async fn upload_batch(
     Ok(UploadBatchResult {
         file_count: uploaded_files,
         total_bytes: uploaded_bytes,
+        skipped,
         cancelled: false,
     })
 }
 
-pub fn validate_download_name(name: &str) -> std::result::Result<(), String> {
+fn windows_device_name(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
         .unwrap_or_default()
         .trim_end()
         .to_uppercase();
-    let reserved = matches!(
+    matches!(
         stem.as_str(),
         "CON" | "PRN" | "NUL" | "AUX" | "CONIN$" | "CONOUT$"
     ) || stem
@@ -547,8 +574,11 @@ pub fn validate_download_name(name: &str) -> std::result::Result<(), String> {
                 n,
                 "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
             )
-        });
-    if reserved
+        })
+}
+
+pub fn validate_download_name(name: &str) -> std::result::Result<(), String> {
+    if windows_device_name(name)
         || name.is_empty()
         || name.ends_with([' ', '.'])
         || name.chars().any(|c| c < ' ' || r#"\/:*?"<>|"#.contains(c))
@@ -811,16 +841,20 @@ async fn publish_upload(
     let preserve_owner = original.uid.is_some()
         && original.gid.is_some()
         && (original.uid != staged_metadata.uid || original.gid != staged_metadata.gid);
-    sftp.set_metadata(
-        staged,
-        FileAttributes {
-            permissions: original.permissions.map(|mode| mode & 0o7777),
-            uid: original.uid.filter(|_| preserve_owner),
-            gid: original.gid.filter(|_| preserve_owner),
-            ..Default::default()
-        },
-    )
-    .await?;
+    let attrs = FileAttributes {
+        permissions: original.permissions.map(|mode| mode & 0o7777),
+        uid: original.uid.filter(|_| preserve_owner),
+        gid: original.gid.filter(|_| preserve_owner),
+        ..Default::default()
+    };
+    if let Err(error) = sftp.set_metadata(staged, attrs).await {
+        if preserve_owner {
+            return Err(CoreError::Channel(format!(
+                "无法保留远程文件的所有者、组或权限，未覆盖 {target}，请检查权限或另存为新文件：{error}"
+            )));
+        }
+        return Err(error.into());
+    }
 
     let latest = sftp.symlink_metadata(target).await?;
     if latest.file_type() != FileType::File
@@ -845,6 +879,12 @@ async fn publish_upload(
     Ok(())
 }
 
+#[derive(Default)]
+struct DownloadPlan {
+    entries: Vec<DownloadPlanEntry>,
+    ancestors: Vec<String>,
+}
+
 struct DownloadPlanEntry {
     remote_path: String,
     local_path: PathBuf,
@@ -854,6 +894,31 @@ struct DownloadPlanEntry {
     overwrite: bool,
 }
 
+/// Check only the current branch: two sibling aliases may point at the same
+/// directory. Bound the walk even if the server doesn't resolve links in REALPATH.
+pub async fn download_directory_target(
+    sftp: &SftpSession,
+    path: &str,
+    ancestors: &[String],
+) -> Result<String> {
+    const MAX_DEPTH: usize = 128;
+    if ancestors.len() >= MAX_DEPTH {
+        return Err(CoreError::Channel(format!(
+            "目录层级超过 {MAX_DEPTH} 层，已停止下载：{path}"
+        )));
+    }
+    let target = sftp
+        .canonicalize(path)
+        .await
+        .map_err(|e| CoreError::Channel(format!("无法解析远程目录 {path}：{e}")))?;
+    if ancestors.contains(&target) {
+        return Err(CoreError::Channel(format!(
+            "检测到目录循环，已停止下载：{path}"
+        )));
+    }
+    Ok(target)
+}
+
 async fn collect_download_plan(
     sftp: &russh_sftp::client::SftpSession,
     remote_path: String,
@@ -861,7 +926,7 @@ async fn collect_download_plan(
     display_name: String,
     overwrite: bool,
     cancel: &CancelFlag,
-    plan: &mut Vec<DownloadPlanEntry>,
+    plan: &mut DownloadPlan,
 ) -> Result<()> {
     if cancel_requested(cancel) {
         return Err(CoreError::Cancelled);
@@ -869,7 +934,9 @@ async fn collect_download_plan(
     let metadata = sftp.metadata(&remote_path).await?;
     match metadata.file_type() {
         FileType::Dir => {
-            plan.push(DownloadPlanEntry {
+            let target = download_directory_target(sftp, &remote_path, &plan.ancestors).await?;
+            plan.ancestors.push(target);
+            plan.entries.push(DownloadPlanEntry {
                 remote_path: remote_path.clone(),
                 local_path: local_path.clone(),
                 display_name: display_name.clone(),
@@ -896,8 +963,9 @@ async fn collect_download_plan(
                 ))
                 .await?;
             }
+            plan.ancestors.pop();
         }
-        FileType::File => plan.push(DownloadPlanEntry {
+        FileType::File => plan.entries.push(DownloadPlanEntry {
             remote_path,
             local_path,
             display_name,
@@ -928,7 +996,42 @@ pub async fn download_batch_cancellable(
     cancel: &CancelFlag,
     emit_progress: impl Fn(DownloadBatchProgress) + Send + Sync + 'static,
 ) -> Result<DownloadBatchResult> {
-    let mut plan = Vec::new();
+    let result = download_batch_with_summary(sftp, items, cancel, emit_progress).await?;
+    if result.cancelled {
+        return Err(CoreError::Cancelled);
+    }
+    Ok(result)
+}
+
+/// Return partial counts for the task history. The cancellable API above keeps
+/// returning CoreError::Cancelled for callers expecting all-or-error behavior.
+pub async fn download_batch_with_summary(
+    sftp: &SftpSession,
+    items: &[DownloadItem],
+    cancel: &CancelFlag,
+    emit_progress: impl Fn(DownloadBatchProgress) + Send + Sync + 'static,
+) -> Result<DownloadBatchResult> {
+    let mut completed = DownloadBatchResult {
+        file_count: 0,
+        total_bytes: 0,
+        cancelled: false,
+    };
+    match run_download_batch(sftp, items, cancel, emit_progress, &mut completed).await {
+        Ok(()) => (),
+        Err(CoreError::Cancelled) => completed.cancelled = true,
+        Err(error) => return Err(error),
+    }
+    Ok(completed)
+}
+
+async fn run_download_batch(
+    sftp: &SftpSession,
+    items: &[DownloadItem],
+    cancel: &CancelFlag,
+    emit_progress: impl Fn(DownloadBatchProgress) + Send + Sync + 'static,
+    completed: &mut DownloadBatchResult,
+) -> Result<()> {
+    let mut plan = DownloadPlan::default();
     for item in items {
         let local_path = PathBuf::from(&item.local_path);
         let display_name = Path::new(&item.remote_path)
@@ -948,6 +1051,7 @@ pub async fn download_batch_cancellable(
         .await?;
     }
 
+    let plan = plan.entries;
     // Resolve existing conflicts before creating any directories or files.
     #[cfg(windows)]
     let mut targets = std::collections::HashSet::new();
@@ -968,9 +1072,6 @@ pub async fn download_batch_cancellable(
     let file_count = plan.iter().filter(|entry| !entry.directory).count();
     let total_bytes = plan.iter().map(|entry| entry.size).sum();
     let emit_progress = Arc::new(emit_progress);
-    let mut file_index = 0;
-
-    let mut completed_bytes = 0;
     for entry in plan {
         if cancel_requested(cancel) {
             return Err(CoreError::Cancelled);
@@ -982,10 +1083,9 @@ pub async fn download_batch_cancellable(
         if let Some(parent) = entry.local_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        file_index += 1;
-        let display_name = entry.display_name.clone();
-        let current_index = file_index;
-        let current_count = file_count;
+        let display_name = entry.display_name;
+        let current_index = completed.file_count + 1;
+        let completed_bytes = completed.total_bytes;
         let emit_progress = emit_progress.clone();
         let result = download_cancellable(
             sftp,
@@ -997,7 +1097,7 @@ pub async fn download_batch_cancellable(
                 emit_progress(DownloadBatchProgress {
                     file_name: display_name.clone(),
                     file_index: current_index,
-                    file_count: current_count,
+                    file_count,
                     transferred: completed_bytes + progress.transferred,
                     total: total_bytes,
                 });
@@ -1007,7 +1107,6 @@ pub async fn download_batch_cancellable(
         if let Err(CoreError::Cancelled) = result {
             return Err(CoreError::Cancelled);
         }
-        completed_bytes += entry.size;
         if let Err(error) = result {
             let message = if matches!(&error, CoreError::Channel(message) if message == LOCAL_DOWNLOAD_CONFLICT)
             {
@@ -1017,15 +1116,13 @@ pub async fn download_batch_cancellable(
             };
             return Err(CoreError::Channel(format!(
                 "下载未完成，已成功下载 {} 个文件：{message}",
-                file_index - 1
+                completed.file_count
             )));
         }
+        completed.file_count += 1;
+        completed.total_bytes += entry.size;
     }
-
-    Ok(DownloadBatchResult {
-        file_count,
-        total_bytes,
-    })
+    Ok(())
 }
 
 /// Count files and sub-directories under a remote path, for a delete warning.
@@ -1204,11 +1301,28 @@ pub fn local_parent(path: &str) -> PathBuf {
 mod tests {
     use super::*;
 
-    /// A folder holding an entry that cannot be described still uploads: the
-    /// plan skips that entry. Picked on its own, the same entry is an error.
+    #[tokio::test]
+    async fn missing_upload_child_reports_its_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("missing.txt");
+        let mut plan = UploadPlan::default();
+        let error = collect_upload_child(
+            &path,
+            "/missing.txt".into(),
+            "missing.txt".into(),
+            false,
+            &new_cancel_flag(),
+            &mut plan,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("missing.txt"));
+        assert_eq!(plan.skipped, 0);
+    }
+
     #[cfg(windows)]
     #[tokio::test]
-    async fn upload_plan_skips_a_child_that_cannot_be_statted() {
+    async fn upload_plan_counts_unreadable_dos_devices_only_for_children() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("folder");
         std::fs::create_dir(&folder).unwrap();
@@ -1220,7 +1334,7 @@ mod tests {
             return;
         }
 
-        let mut plan = Vec::new();
+        let mut plan = UploadPlan::default();
         collect_upload_plan(
             &folder,
             "/remote/folder".into(),
@@ -1231,7 +1345,9 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(plan.skipped, 1);
         let names: Vec<&str> = plan
+            .entries
             .iter()
             .map(|entry| entry.display_name.rsplit('/').next().unwrap())
             .collect();
@@ -1240,7 +1356,7 @@ mod tests {
         // The same entry chosen by hand has to say why nothing happened. An
         // ordinary path is what the app passes, and Windows answers a reserved
         // device name with the device itself, so the file never comes back.
-        let mut picked = Vec::new();
+        let mut picked = UploadPlan::default();
         let error = collect_upload_plan(
             &folder.join("nul"),
             "/remote/nul".into(),
@@ -1251,6 +1367,6 @@ mod tests {
         )
         .await;
         assert!(error.is_err());
-        assert!(picked.is_empty());
+        assert!(picked.entries.is_empty());
     }
 }

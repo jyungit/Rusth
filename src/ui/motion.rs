@@ -1,4 +1,4 @@
-//! Title bar and file activity motion.
+//! Hover transitions and file activity motion.
 use super::*;
 use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
 
@@ -19,14 +19,17 @@ pub(super) fn sync_preference(cx: &mut App) {
     }
 }
 
+pub(super) type LogoHover = HoverFade<240, 140>;
+pub(super) type CardHover = HoverFade<120, 120>;
+
 #[derive(Default)]
-pub(super) struct LogoHover {
+pub(super) struct HoverFade<const IN_MS: u32, const OUT_MS: u32> {
     hovered: bool,
     start: Option<Instant>,
     from: f32,
 }
 
-impl LogoHover {
+impl<const IN_MS: u32, const OUT_MS: u32> HoverFade<IN_MS, OUT_MS> {
     pub(super) fn set(&mut self, hovered: bool, now: Instant, reduced: bool) {
         // Reverse at the current position even if the pointer leaves mid-transition.
         self.from = self.position(now);
@@ -38,11 +41,11 @@ impl LogoHover {
         let Some(start) = self.start else {
             return f32::from(self.hovered);
         };
-        let elapsed = now.saturating_duration_since(start).as_secs_f32();
+        let elapsed_ms = now.saturating_duration_since(start).as_secs_f32() * 1000.;
         if self.hovered {
-            (self.from + elapsed / 0.240).min(1.)
+            (self.from + elapsed_ms / IN_MS as f32).min(1.)
         } else {
-            (self.from - elapsed / 0.140).max(0.)
+            (self.from - elapsed_ms / OUT_MS as f32).max(0.)
         }
     }
 

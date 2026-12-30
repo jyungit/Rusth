@@ -3,7 +3,7 @@ use base64::Engine;
 use russh::keys::PublicKeyOrCertificate;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,11 +36,7 @@ impl KnownHosts {
 
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
-        let keys = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<HostKeyFile>(&bytes)?.0,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-            Err(error) => return Err(error.into()),
-        };
+        let keys = Self::read_keys(&path)?;
         Ok(Self {
             path,
             keys: Mutex::new(keys),
@@ -48,6 +44,14 @@ impl KnownHosts {
             observed: Mutex::new(None),
             status: Mutex::new(None),
         })
+    }
+
+    fn read_keys(path: &Path) -> Result<HashMap<String, String>> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice::<HostKeyFile>(&bytes)?.0),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn approving_host_key(mut self, fingerprint: Option<String>) -> Self {
@@ -101,59 +105,46 @@ impl KnownHosts {
             old_fingerprint,
         };
         *self.observed.lock().unwrap() = Some(info);
-        let accepted = match saved {
-            Some(saved) if saved == format!("{algorithm} {fingerprint}") => {
-                *self.status.lock().unwrap() = Some(HostKeyStatus::Accepted);
-                true
+        let value = format!("{algorithm} {fingerprint}");
+        if saved.as_ref() != Some(&value) {
+            if self.approved_fingerprint.as_deref() != Some(&fingerprint) {
+                *self.status.lock().unwrap() =
+                    Some(if saved.is_some() || self.approved_fingerprint.is_some() {
+                        HostKeyStatus::Changed
+                    } else {
+                        HostKeyStatus::Unknown
+                    });
+                return Ok(false);
             }
-            Some(_) => {
-                let approved = self.approved_fingerprint.as_deref() == Some(&fingerprint);
-                *self.status.lock().unwrap() = Some(if approved {
-                    HostKeyStatus::Accepted
-                } else {
-                    HostKeyStatus::Changed
-                });
-                if !approved {
-                    return Ok(false);
-                }
-                if let Err(error) = self.remember(&id, &format!("{algorithm} {fingerprint}")) {
-                    eprintln!("无法保存 SSH 主机密钥：{error}");
-                    return Ok(false);
-                }
-                true
-            }
-            None => {
-                let approved = self.approved_fingerprint.as_deref() == Some(&fingerprint);
-                *self.status.lock().unwrap() = Some(if approved {
-                    HostKeyStatus::Accepted
-                } else if self.approved_fingerprint.is_some() {
-                    HostKeyStatus::Changed
-                } else {
-                    HostKeyStatus::Unknown
-                });
-                if !approved {
-                    return Ok(false);
-                }
-                if let Err(error) = self.remember(&id, &format!("{algorithm} {fingerprint}")) {
-                    eprintln!("无法保存 SSH 主机密钥：{error}");
-                    return Ok(false);
-                }
-                true
-            }
-        };
-        Ok(accepted)
+            self.remember(&id, saved.as_deref(), &value)
+                .map_err(|error| CoreError::Channel(format!("无法保存 SSH 主机密钥：{error}")))?;
+        }
+        *self.status.lock().unwrap() = Some(HostKeyStatus::Accepted);
+        Ok(true)
     }
 
-    fn remember(&self, id: &str, value: &str) -> Result<()> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
+    fn remember(&self, id: &str, previous: Option<&str>, value: &str) -> Result<()> {
+        // The desktop holds the profile lock. Concurrent logins in this process
+        // still have independent snapshots, so serialize the entire read/merge/write.
+        static WRITE: Mutex<()> = Mutex::new(());
+        let _writer = WRITE.lock().unwrap();
+        let mut latest = Self::read_keys(&self.path)?;
+        let current = latest.get(id).map(String::as_str);
+        if current != Some(value) {
+            if current != previous {
+                return Err(CoreError::Channel(
+                    "此主机的指纹记录已更改，请重新连接并核对".into(),
+                ));
+            }
+            if let Some(parent) = self.path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            latest.insert(id.into(), value.into());
+            let temporary = self.path.with_extension("json.tmp");
+            std::fs::write(&temporary, serde_json::to_vec(&latest)?)?;
+            std::fs::rename(temporary, &self.path)?;
         }
-        let mut updated = HostKeyFile(self.keys.lock().unwrap().clone());
-        updated.0.insert(id.into(), value.into());
-        let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec(&updated)?)?;
-        std::fs::rename(temporary, &self.path)?;
-        self.keys.lock().unwrap().insert(id.into(), value.into());
+        *self.keys.lock().unwrap() = latest;
         Ok(())
     }
 }
@@ -169,6 +160,21 @@ pub fn host_id(host: &str, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_host_approvals_merge_and_reject_stale_replacements() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts.json");
+        let a = KnownHosts::open(&path).unwrap();
+        let b = KnownHosts::open(&path).unwrap();
+        let stale = KnownHosts::open(&path).unwrap();
+        a.remember("a:22", None, "key-a").unwrap();
+        b.remember("b:22", None, "key-b").unwrap();
+        assert!(stale.remember("a:22", None, "other").is_err());
+        let saved = KnownHosts::read_keys(&path).unwrap();
+        assert_eq!(saved["a:22"], "key-a");
+        assert_eq!(saved["b:22"], "key-b");
+    }
 
     #[test]
     fn changed_host_key_requires_exact_fingerprint_approval() {
@@ -253,6 +259,23 @@ impl russh::client::Handler for ClientHandler {
         Ok(accepted)
     }
 
+    // russh 0.67 handles rekeys separately. Keep the existing known-hosts
+    // approval policy instead of silently changing how key rotation is handled.
+    async fn check_server_key_rekey(
+        &mut self,
+        key: russh::client::RekeyServerKey<'_>,
+    ) -> Result<bool> {
+        let accepted = self
+            .known_hosts
+            .verify(&self.host, self.port, key.presented)?;
+        if accepted {
+            (self.event_hook)(SessionEvent::Stage {
+                stage: ConnectionStage::HostKeyVerified,
+            });
+        }
+        Ok(accepted)
+    }
+
     async fn data(
         &mut self,
         channel: russh::ChannelId,
@@ -312,6 +335,16 @@ pub struct SshSession {
     pub sftp: Arc<russh_sftp::client::SftpSession>,
     pub host_fingerprint: String,
     input: tokio::sync::mpsc::Sender<TerminalCommand>,
+    close_watcher: tokio::task::AbortHandle,
+}
+
+/// Explicit, read-only lookups. No interactive command line or fragment is
+/// ever interpreted by an exec channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NameQuery {
+    GitBranches(String),
+    Containers { running: bool },
+    Services { user: bool },
 }
 
 fn shell_startup() -> String {
@@ -411,6 +444,7 @@ async fn authenticate_with_identities(
     skip_unloadable: bool,
 ) -> Result<bool> {
     let hash = session.best_supported_rsa_hash().await?.flatten();
+    let mut attempted = false;
     let mut load_error: Option<CoreError> = None;
     for path in paths {
         let key = match russh::keys::load_secret_key(path, passphrase) {
@@ -423,6 +457,7 @@ async fn authenticate_with_identities(
                 continue;
             }
         };
+        attempted = true;
         let outcome = session
             .authenticate_publickey(
                 username,
@@ -433,10 +468,10 @@ async fn authenticate_with_identities(
             return Ok(true);
         }
     }
-    match load_error {
-        Some(error) => Err(error),
-        None => Ok(false),
+    if let Some(error) = load_error.filter(|_| !attempted) {
+        return Err(error);
     }
+    Ok(false)
 }
 
 impl SshSession {
@@ -494,11 +529,10 @@ impl SshSession {
         // An idle shell is silent by design, so silence must never close the
         // session: keepalives hold NAT mappings open, and only unanswered ones
         // (keepalive_max consecutive) count as a dead server.
-        let config = Arc::new(russh::client::Config {
-            keepalive_interval: Some(std::time::Duration::from_secs(60)),
-            keepalive_max: 3,
-            ..Default::default()
-        });
+        let mut config = russh::client::Config::default();
+        config.keepalive_interval = Some(std::time::Duration::from_secs(60));
+        config.keepalive_max = 3;
+        let config = Arc::new(config);
         let connect = russh::client::connect(config, (host.as_str(), port), handler);
         let mut session =
             match tokio::time::timeout(std::time::Duration::from_secs(20), connect).await {
@@ -549,17 +583,6 @@ impl SshSession {
         });
 
         let handle = Arc::new(session);
-        let watch_handle = handle.clone();
-        let watch_hook = event_hook.clone();
-        tokio::spawn(async move {
-            while !watch_handle.is_closed() {
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            }
-            (watch_hook)(SessionEvent::Error {
-                message: "SSH 连接已关闭".into(),
-            });
-        });
-
         let mut channel = handle.channel_open_session().await?;
         *terminal_channel.lock().unwrap() = Some(channel.id());
         channel
@@ -623,8 +646,20 @@ impl SshSession {
             stage: ConnectionStage::SessionReady,
         });
 
+        let watch_handle = handle.clone();
+        let close_watcher = tokio::spawn(async move {
+            while !watch_handle.is_closed() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            (event_hook)(SessionEvent::Error {
+                message: "SSH 连接已关闭".into(),
+            });
+        })
+        .abort_handle();
+
         Ok(Self {
             handle,
+            close_watcher,
             sftp,
             host_fingerprint: known_hosts.observed().fingerprint,
             input,
@@ -655,20 +690,92 @@ impl SshSession {
 
     /// Query the remote account database on a separate channel from the terminal.
     async fn lookup_account_name(&self, database: &str, id: u32) -> Option<String> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let command = format!("getent {database} {id} | cut -d: -f1,3");
+        self.read_lookup(&command, None, 4096, 2)
+            .await?
+            .lines()
+            .find_map(|line| {
+                let (name, found_id) = line.split_once(':')?;
+                (found_id.parse::<u32>().ok()? == id
+                    && !name.is_empty()
+                    && !name.chars().any(char::is_control))
+                .then(|| name.to_owned())
+            })
+    }
+
+    pub async fn completion_names(&self, query: &NameQuery) -> Option<Vec<String>> {
+        let mut stdin = None;
+        let command = match query {
+            NameQuery::GitBranches(dir) => {
+                if !dir.starts_with('/') || dir.len() > 4096 || dir.chars().any(char::is_control) {
+                    return None;
+                }
+                // Supply the directory as data, even when it contains shell syntax.
+                stdin = Some(format!("{dir}\n"));
+                r#"sh -c 'IFS= read -r dir && git --no-pager -C "$dir" for-each-ref --format="%(refname:short)" refs/heads/'"#
+            }
+            NameQuery::Containers { running: true } => "docker ps --format '{{.Names}}'",
+            NameQuery::Containers { running: false } => "docker ps -a --format '{{.Names}}'",
+            NameQuery::Services { user: true } => "systemctl --user list-unit-files --type=service --no-pager --no-legend --plain --no-ask-password",
+            NameQuery::Services { user: false } => "systemctl list-unit-files --type=service --no-pager --no-legend --plain --no-ask-password",
+        };
+        let output = self
+            .read_lookup(command, stdin.as_deref(), 256 * 1024, 5)
+            .await?;
+        Some(
+            output
+                .lines()
+                .filter_map(|line| {
+                    let name = match query {
+                        NameQuery::Services { .. } => {
+                            let unit = line.split_ascii_whitespace().next()?;
+                            if !unit.ends_with(".service") {
+                                return None;
+                            }
+                            unit
+                        }
+                        _ => line,
+                    };
+                    (!name.is_empty()
+                        && name.len() <= 255
+                        && !name.starts_with('-')
+                        && name
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || "-_./+@".contains(c)))
+                    .then(|| name.to_owned())
+                })
+                .take(4096)
+                .collect(),
+        )
+    }
+
+    async fn read_lookup(
+        &self,
+        command: &str,
+        stdin: Option<&str>,
+        limit: usize,
+        seconds: u64,
+    ) -> Option<String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
         let mut channel = tokio::time::timeout_at(deadline, self.handle.channel_open_session())
             .await
             .ok()?
             .ok()?;
-        let command = format!("getent {database} {id} | cut -d: -f1,3");
-        let name = tokio::time::timeout_at(deadline, async {
+        let result = tokio::time::timeout_at(deadline, async {
             channel.exec(true, command).await.ok()?;
+            if let Some(data) = stdin {
+                if !request_accepted(&mut channel).await {
+                    return None;
+                }
+                channel.data(data.as_bytes()).await.ok()?;
+                channel.eof().await.ok()?;
+            }
             let mut output = Vec::new();
             let mut succeeded = false;
             while let Some(message) = channel.wait().await {
                 match message {
                     russh::ChannelMsg::Data { data } => {
-                        if output.len() + data.len() > 4096 {
+                        if output.len() + data.len() > limit {
                             return None;
                         }
                         output.extend_from_slice(&data);
@@ -684,22 +791,17 @@ impl SshSession {
             if !succeeded {
                 return None;
             }
-            std::str::from_utf8(&output).ok()?.lines().find_map(|line| {
-                let (name, found_id) = line.split_once(':')?;
-                (found_id.parse::<u32>().ok()? == id
-                    && !name.is_empty()
-                    && !name.chars().any(char::is_control))
-                .then(|| name.to_owned())
-            })
+            String::from_utf8(output).ok()
         })
         .await
         .ok()
         .flatten();
         let _ = tokio::time::timeout(Duration::from_millis(100), channel.close()).await;
-        name
+        result
     }
 
     pub async fn disconnect(&self) -> Result<()> {
+        self.close_watcher.abort();
         self.handle
             .disconnect(
                 russh::Disconnect::ByApplication,

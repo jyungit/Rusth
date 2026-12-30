@@ -8,6 +8,7 @@ mod instance;
 mod local_edits;
 mod prefs;
 mod service;
+mod shell_word;
 mod terminal;
 mod ui;
 mod update;

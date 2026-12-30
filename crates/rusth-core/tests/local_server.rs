@@ -61,9 +61,16 @@ impl russh::server::Handler for TestSshSession {
 
     async fn auth_publickey(
         &mut self,
-        _: &str,
+        _user: &str,
         _: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
+        #[cfg(test)]
+        if _user == "reject-keys" {
+            return Ok(Auth::Reject {
+                proceed_with_methods: Default::default(),
+                partial_success: false,
+            });
+        }
         Ok(Auth::Accept)
     }
 
@@ -183,6 +190,7 @@ struct TestSftp {
     root: PathBuf,
     finished_directories: HashSet<String>,
     modes: HashMap<PathBuf, u32>,
+    foreign_owner: Option<PathBuf>,
     fail_read_at: Option<u64>,
     stall_read: Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -196,6 +204,7 @@ impl TestSftp {
             root,
             finished_directories: HashSet::new(),
             modes: HashMap::new(),
+            foreign_owner: None,
             fail_read_at: None,
             stall_read: None,
         }
@@ -338,6 +347,10 @@ impl Stringr for TestSftp {
     async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
         let path = self.path(&path)?;
         let mut attrs = Self::attrs(&path)?;
+        if let Some(foreign) = &self.foreign_owner {
+            attrs.attrs.uid = Some(if foreign == &path { 2001 } else { 1001 });
+            attrs.attrs.gid = Some(1001);
+        }
         if let Some(mode) = self.modes.get(&path) {
             attrs.attrs.permissions = attrs.attrs.permissions.map(|bits| (bits & !0o7777) | mode);
         }
@@ -357,6 +370,9 @@ impl Stringr for TestSftp {
     ) -> Result<Status, Self::Error> {
         let path = self.path(&path)?;
         Self::attrs(&path)?;
+        if self.foreign_owner.is_some() && attrs.uid == Some(2001) {
+            return Err(StatusCode::PermissionDenied);
+        }
         if let Some(mode) = attrs.permissions {
             self.modes.insert(path, mode & 0o7777);
         }
@@ -448,12 +464,11 @@ fn prepare_root(root: &Path) {
 
 async fn serve(root: PathBuf, listener: TcpListener) -> u16 {
     let port = listener.local_addr().unwrap().port();
-    let config = Arc::new(russh::server::Config {
-        auth_rejection_time: Duration::from_secs(1),
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        keys: vec![PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap()],
-        ..Default::default()
-    });
+    let mut config = russh::server::Config::default();
+    config.auth_rejection_time = Duration::from_secs(1);
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    config.keys = vec![PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap()];
+    let config = Arc::new(config);
     let mut server = TestServer { root };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
@@ -853,6 +868,17 @@ async fn password_pty_and_sftp_round_trip() {
         .unwrap();
     session.sftp.remove_dir("/folder").await.unwrap();
     session.disconnect().await.unwrap();
+    // Wait for the watcher to release its hook instead of sleeping for a poll interval.
+    drop(session);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(event) = receiver.recv().await {
+            if let SessionEvent::Error { message } = event {
+                panic!("intentional disconnect reported an error: {message}");
+            }
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -878,6 +904,82 @@ async fn host_key_approval_must_match_presented_fingerprint() {
         Err(CoreError::HostKey(ConnectOutcome::HostKeyChanged { .. }))
     ));
     assert!(!known_hosts_path.exists());
+}
+
+#[tokio::test]
+async fn failed_host_key_save_reports_the_write_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = start_server(dir.path().join("remote")).await;
+    let file = dir.path().join("hosts.json");
+    let connect = |approval| {
+        SshSession::connect_with_known_hosts(
+            "127.0.0.1".into(),
+            port,
+            "tester".into(),
+            Credentials::Password("test-password".into()),
+            Arc::new(
+                KnownHosts::open(&file)
+                    .unwrap()
+                    .approving_host_key(approval),
+            ),
+            Arc::new(|_| {}),
+        )
+    };
+    let initial = connect(None).await;
+    std::fs::create_dir(file.with_extension("json.tmp")).unwrap();
+    let error = connect(Some(approved_fingerprint(&initial)))
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("无法保存 SSH 主机密钥"),
+        "{error:?}"
+    );
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn rejected_identity_takes_precedence_over_unreadable_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = start_server(dir.path().join("remote")).await;
+    let key = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap();
+    let valid = dir.path().join("valid");
+    let invalid = dir.path().join("invalid");
+    std::fs::write(
+        &valid,
+        key.to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&invalid, b"not a key").unwrap();
+    let connect = |paths, approval| {
+        SshSession::connect_with_known_hosts(
+            "127.0.0.1".into(),
+            port,
+            "reject-keys".into(),
+            Credentials::DefaultIdentities {
+                paths,
+                passphrase: None,
+            },
+            Arc::new(
+                KnownHosts::open(dir.path().join("hosts.json"))
+                    .unwrap()
+                    .approving_host_key(approval),
+            ),
+            Arc::new(|_| {}),
+        )
+    };
+    let initial = connect(vec![valid.clone()], None).await;
+    assert!(matches!(
+        connect(vec![invalid.clone()], Some(approved_fingerprint(&initial))).await,
+        Err(CoreError::RusshKey(_))
+    ));
+    for paths in [vec![valid.clone(), invalid.clone()], vec![invalid, valid]] {
+        assert!(matches!(
+            connect(paths, None).await,
+            Err(CoreError::AuthenticationFailed)
+        ));
+    }
 }
 
 #[tokio::test]
@@ -1444,6 +1546,60 @@ async fn upload_cancel_between_files_keeps_what_already_crossed() {
     assert!(!sftp.try_exists("/drop/b.bin").await.unwrap());
 
     sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn ownership_failure_preserves_original_and_explains_the_error() {
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let original = remote.path().join("original");
+    let source = local.path().join("update");
+    std::fs::write(&original, b"keep").unwrap();
+    std::fs::write(&source, b"replace").unwrap();
+    let mut server = TestSftp::new(remote.path().into());
+    server.foreign_owner = Some(original.clone());
+    let sftp = sftp_over_pipe_with(server).await;
+    let error = sftp::upload(
+        &sftp,
+        &source,
+        "/original",
+        true,
+        &sftp::new_cancel_flag(),
+        |_| {},
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("所有者"));
+    assert_eq!(std::fs::read(original).unwrap(), b"keep");
+    assert_eq!(std::fs::read_dir(remote.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn cancelled_download_counts_only_published_files() {
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let sftp = sftp_over_pipe(remote.path()).await;
+    let items = ["first", "second"].map(|name| {
+        std::fs::write(remote.path().join(name), b"hello").unwrap();
+        DownloadItem {
+            remote_path: format!("/{name}"),
+            local_path: local.path().join(name).to_string_lossy().into_owned(),
+            overwrite: false,
+        }
+    });
+    let flag = sftp::new_cancel_flag();
+    let signal = flag.clone();
+    let result = sftp::download_batch_with_summary(&sftp, &items, &flag, move |p| {
+        if p.file_index == 2 {
+            signal.store(true, std::sync::atomic::Ordering::Release);
+        }
+    })
+    .await
+    .unwrap();
+    assert!(result.cancelled);
+    assert_eq!((result.file_count, result.total_bytes), (1, 5));
+    assert!(local.path().join("first").exists());
+    assert!(!local.path().join("second").exists());
 }
 
 #[tokio::test]

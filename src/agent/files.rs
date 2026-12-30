@@ -339,6 +339,7 @@ async fn run_job(
             return Err(CoreError::Cancelled);
         }
         let mut status = progress.lock().unwrap();
+        status["skipped"] = json!(result.skipped);
         status["file_count"] = json!(result.file_count);
         status["file_index"] = json!(result.file_count);
         status["total"] = json!(result.total_bytes);

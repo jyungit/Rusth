@@ -15,6 +15,7 @@ use gpui::*;
 use std::{cell::RefCell, rc::Rc, time::Instant};
 use tokio::sync::mpsc::UnboundedSender;
 mod blocks;
+pub(crate) mod completion;
 mod layout;
 use blocks::{CommandBlock, Prompt, ShellEvent};
 use layout::TerminalLayout;
@@ -116,6 +117,7 @@ pub struct Terminal {
     parser: Processor,
     scanner: vte::Parser,
     shell: Shell,
+    pub(crate) prediction: completion::Prediction,
     pub writer: Option<UnboundedSender<Input>>,
     pub read_only: bool,
     pub markers: Vec<CommandBlock>,
@@ -159,6 +161,7 @@ impl Terminal {
             parser: Processor::new(),
             scanner: vte::Parser::new(),
             shell: Shell::default(),
+            prediction: Default::default(),
             writer: None,
             read_only: false,
             markers: vec![],
@@ -214,7 +217,9 @@ impl Terminal {
             }
             let line = Line(row);
             if content.cursor.point.line == line
-                && (content.cursor.point.column.0 >= start || !self.composition.is_empty())
+                && (content.cursor.point.column.0 >= start
+                    || !self.composition.is_empty()
+                    || self.prediction.suffix().is_some())
             {
                 return false;
             }
@@ -254,6 +259,8 @@ impl Terminal {
         if writer.send(Input::Bytes(text.as_bytes().to_vec())).is_err() {
             return false;
         }
+        // MCP can take over an existing user tab, even in the background.
+        self.prediction = Default::default();
         if text.ends_with('\r') && !self.alt() {
             let (row, prompt) = self.logical();
             self.remember_prompt(row);
@@ -368,6 +375,7 @@ impl Terminal {
         if !self.online || self.read_only {
             return;
         }
+        self.track_edit(text);
         if !self.alt() {
             if matches!(text, "\x03" | "\x15") {
                 self.prompt = None;
@@ -810,6 +818,8 @@ impl Terminal {
                 end: 0,
             }
             .paint(&face, dimensions, w, cx);
+        } else if focused && p.autocomplete {
+            self.paint_prediction(p, colors, &face, w, cx);
         }
     }
 }
@@ -851,7 +861,7 @@ fn cell_span(
     });
     Some((if wide { 2 } else { 1 }, selected))
 }
-fn terminal_font(w: &Window) -> &'static str {
+pub(crate) fn terminal_font(w: &Window) -> &'static str {
     static FAMILY: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
     FAMILY.get_or_init(|| {
         let fonts = w.text_system().all_font_names();
@@ -934,6 +944,7 @@ fn palette(i: usize, p: Palette) -> u32 {
 }
 impl Terminal {
     pub fn reset(&mut self, p: &Prefs, colors: Palette) {
+        self.prediction = Default::default();
         self.writer = None;
         self.online = false;
         self.shell = Shell {
