@@ -1200,13 +1200,12 @@ impl Rusth {
                     v.opacity(0.5).cursor_default()
                 })
                 .when(t.path != "/" && !t.path.is_empty(), |v| {
-                    v.tooltip(move |_, c| c.new(|_| Hint(hint.into(), p)).into())
-                        .on_click(cx.listener(move |a, e: &ClickEvent, _, c| {
-                            if e.is_keyboard() || e.click_count() == clicks {
-                                a.up();
-                                c.notify();
-                            }
-                        }))
+                    v.on_click(cx.listener(move |a, e: &ClickEvent, _, c| {
+                        if e.is_keyboard() || e.click_count() == clicks {
+                            a.up();
+                            c.notify();
+                        }
+                    }))
                 });
         };
         let name = e.name.clone();
