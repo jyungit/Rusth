@@ -213,7 +213,7 @@ impl Rusth {
             Some(t) if t.agent.is_some() => p.sidebar_bg,
             Some(_) => p.term,
         };
-        let tab = |key: ElementId, id: Id| {
+        let tab = |key: ElementId, id: Id, divider_before: bool| {
             let active = self.active == id;
             // Only inset the background. The dot, label and close button stay centered
             // on the full bar, independent of the selected background's top inset.
@@ -230,6 +230,7 @@ impl Rusth {
                     .rounded(px(6.))
                     .group_hover("title-tab", move |s| s.bg(rgb(p.tab_hover)))
             };
+            let divider = Hsla::from(rgb(p.line)).opacity(0.34);
             action(cx, key, move |a, w, c| a.select(id, w, c))
                 .group("title-tab")
                 .relative()
@@ -241,6 +242,17 @@ impl Rusth {
                 .when(active, |v| v.font_weight(FontWeight::SEMIBOLD))
                 .text_color(rgb(if active { p.text } else { p.dim }))
                 .hover(move |s| s.text_color(rgb(p.text)))
+                .when(divider_before, |tab| {
+                    tab.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(13.))
+                            .bottom(px(11.))
+                            .w(px(1.5))
+                            .bg(divider),
+                    )
+                })
                 .child(surface)
         };
         // Keep the scrollable strip over the terminal, including the flared corners.
@@ -286,34 +298,43 @@ impl Rusth {
             } else if n > 0 {
                 name += &format!(" #{}", n + 1)
             }
-            let button = tab(("tab", id).into(), id)
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |a, e: &MouseDownEvent, _, c| {
-                        a.popup = Some((Popup::Tab(id), MenuAnchor::Pointer(e.position)));
-                        c.notify()
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |a, _, w, c| a.request_close(id, w, c)),
-                )
-                .child(
-                    div()
-                        .mt(px(2.))
-                        .child(motion::status_dot(s, self.active == id, p)),
-                )
-                .child(tab_label(name.into(), w).max_w(name_width))
-                .child(
-                    self.ib(cx, "关闭标签页", "x", false, move |a, w, c| {
-                        a.request_close(id, w, c)
-                    })
-                    .size(px(18.))
+            let previous_inactive = if index == 0 {
+                self.active != 0
+            } else {
+                self.active != self.sessions[index - 1].id
+            };
+            let button = tab(
+                ("tab", id).into(),
+                id,
+                previous_inactive && self.active != id,
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |a, e: &MouseDownEvent, _, c| {
+                    a.popup = Some((Popup::Tab(id), MenuAnchor::Pointer(e.position)));
+                    c.notify()
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |a, _, w, c| a.request_close(id, w, c)),
+            )
+            .child(
+                div()
                     .mt(px(2.))
-                    .when(id != self.active, |b| {
-                        b.opacity(0.).group_hover("title-tab", |s| s.opacity(1.))
-                    }),
-                );
+                    .child(motion::status_dot(s, self.active == id, p)),
+            )
+            .child(tab_label(name.into(), w).max_w(name_width))
+            .child(
+                self.ib(cx, "关闭标签页", "x", false, move |a, w, c| {
+                    a.request_close(id, w, c)
+                })
+                .size(px(18.))
+                .mt(px(2.))
+                .when(id != self.active, |b| {
+                    b.opacity(0.).group_hover("title-tab", |s| s.opacity(1.))
+                }),
+            );
             // scroll_to_item reveals the entire outline. Only the transparent
             // margins overlap, so adjacent buttons keep separate hit targets.
             tabs = tabs.child(
@@ -324,7 +345,7 @@ impl Rusth {
                     .child(button),
             );
         }
-        let vault = tab("vault".into(), 0)
+        let vault = tab("vault".into(), 0, false)
             .child(
                 div()
                     .mt(px(2.))
