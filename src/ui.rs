@@ -267,7 +267,7 @@ pub struct Rusth {
     focus: FocusHandle,
     file_focus: FocusHandle,
     tab_scroll: ScrollHandle,
-    tab_strip_width: Pixels,
+    tab_layout: tabs::Layout,
     vault_scroll: ScrollHandle,
     help: Option<help::Help>,
     connections: Vec<ConnectionInfo>,
@@ -416,7 +416,7 @@ impl Rusth {
             focus,
             file_focus: cx.focus_handle(),
             tab_scroll: ScrollHandle::new(),
-            tab_strip_width: px(0.),
+            tab_layout: Default::default(),
             vault_scroll: ScrollHandle::new(),
             help: None,
             connections,
@@ -509,6 +509,7 @@ mod motion;
 use mcp::Launch;
 mod panels;
 mod settings;
+mod tabs;
 mod tasks;
 mod theme_picker;
 mod views;

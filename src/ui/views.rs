@@ -4,8 +4,9 @@ use super::*;
 pub(super) const TITLE_BAR_HEIGHT: f32 = 42.;
 const UI_FONT: &str = "Segoe UI";
 const TAB_FONT_SIZE: f32 = 13.;
+const WORDMARK_WIDTH: Pixels = px(68.);
 
-fn tab_label(text: SharedString, w: &Window) -> Div {
+fn tab_label_width(text: &str, w: &Window) -> Pixels {
     // Reserve the wider of both weights so selection never resizes adjacent tabs.
     let measure = |weight| {
         let mut face = font(UI_FONT);
@@ -16,16 +17,12 @@ fn tab_label(text: SharedString, w: &Window) -> Div {
             ..Default::default()
         };
         w.text_system()
-            .layout_line(&text, px(TAB_FONT_SIZE), &[run], None)
+            .layout_line(text, px(TAB_FONT_SIZE), &[run], None)
             .width
     };
     let width = measure(FontWeight::NORMAL).max(measure(FontWeight::SEMIBOLD));
     // Keep a small device-pixel cushion for fallback CJK glyph metrics.
-    div()
-        .mt(px(2.))
-        .w(width.ceil() + px(2.))
-        .truncate()
-        .child(text)
+    w.pixel_snap(width.ceil() + px(2.))
 }
 
 // Two quarter-circle cutouts join the selected tab to the surface below.
@@ -89,32 +86,63 @@ fn wordmark(app: &Rusth, w: &Window, cx: &Context<Rusth>) -> Stateful<Div> {
     let t = app.logo_hover.mix(w, cx);
     let letter = rgb(p.text);
     let prompt = rgb(p.logo_prompt);
-    action(cx, "关于 Rusth", |a, w, c| {
-        let previous = w.focused(c);
-        a.show(Modal::About { previous }, w, c);
-    })
-    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-    .aria_label("关于 Rusth")
-    .flex_shrink_0()
-    .px(px(7.))
-    .ml(px(-7.))
-    .mr(px(5.))
-    .on_hover(cx.listener(|a, hovered: &bool, _, c| {
-        a.logo_hover
-            .set(*hovered, Instant::now(), c.reduce_motion());
-        c.notify();
-    }))
-    .tooltip(move |_, c| c.new(|_| Hint("关于 Rusth".into(), p)).into())
-    .gap(px(1.))
-    .child(logo(
-        15.,
-        letter.blend(prompt.alpha(t)),
-        prompt.blend(letter.alpha(t)),
-    ))
-    .child(label("usth", 19., p.text).font_weight(FontWeight::BOLD))
+    action(cx, "关于 Rusth", Rusth::show_about)
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+        .aria_label("关于 Rusth")
+        .flex_shrink_0()
+        .w(WORDMARK_WIDTH)
+        .px(px(7.))
+        .ml(px(-7.))
+        .mr(px(5.))
+        .on_hover(cx.listener(|a, hovered: &bool, _, c| {
+            a.logo_hover
+                .set(*hovered, Instant::now(), c.reduce_motion());
+            c.notify();
+        }))
+        .tooltip(move |_, c| c.new(|_| Hint("关于 Rusth".into(), p)).into())
+        .gap(px(1.))
+        .child(logo(
+            15.,
+            letter.blend(prompt.alpha(t)),
+            prompt.blend(letter.alpha(t)),
+        ))
+        .child(label("usth", 19., p.text).font_weight(FontWeight::BOLD))
 }
 
 impl Rusth {
+    pub(super) fn show_about(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let previous = w.focused(cx);
+        self.show(Modal::About { previous }, w, cx);
+    }
+
+    fn tab_labels(&self, w: &Window) -> Vec<(SharedString, Pixels)> {
+        let mut copies = std::collections::HashMap::new();
+        self.sessions
+            .iter()
+            .map(|s| {
+                let mut name = s.c.name.clone();
+                if self
+                    .connections
+                    .iter()
+                    .any(|v| v.id != s.c.id && v.name == s.c.name)
+                {
+                    name += &format!(" · {}", s.c.host);
+                }
+                if s.agent.is_some() {
+                    name = format!("Agent · {name}");
+                } else {
+                    let n = copies.entry(&s.c.id).or_insert(0);
+                    *n += 1;
+                    if *n > 1 {
+                        name += &format!(" #{n}");
+                    }
+                }
+                let width = tab_label_width(&name, w);
+                (name.into(), width)
+            })
+            .collect()
+    }
+
     pub(super) fn copy(&mut self, s: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(s));
         self.note("已复制")
@@ -208,6 +236,63 @@ impl Rusth {
         let tab_inset = w.pixel_snap(px(6.));
         let radius = w.pixel_snap(px(8.));
         let half_gap = w.pixel_snap(px(2.));
+        let bar_gap = w.pixel_snap(px(4.));
+        let padding = w.pixel_snap(px(12.)) + half_gap;
+        let gap = w.pixel_snap(px(8.));
+        let compact_padding = w.pixel_snap(px(6.)) + half_gap;
+        let compact_gap = w.pixel_snap(px(6.));
+        let arrow_width = w.pixel_snap(px(26.));
+        let left = w.pixel_snap(px(15.));
+        let side_toggle = self
+            .current()
+            .filter(|t| t.agent.is_none())
+            .map(|t| t.term.alt());
+        // Leave a draggable area between the add button and the right-hand controls.
+        let icon_width = w.pixel_snap(px(30.));
+        let settings_margin = w.pixel_snap(px(20.));
+        let task_width = w.pixel_snap(px(170.));
+        let caption_width = content_height * 3.;
+        let mut tools = caption_width + settings_margin + icon_width * 2. + bar_gap * 4. + px(48.);
+        if side_toggle.is_some() {
+            tools += icon_width + bar_gap;
+        }
+        if task.is_some() {
+            tools += task_width + bar_gap;
+        }
+        // The selected tab's flared corners must still meet the terminal surface.
+        if self.prefs.sidebar && side_toggle.is_some() {
+            tools = tools.max(w.pixel_snap(px(self.sidebar_width(w))) + px(12.));
+        }
+        let logo_width =
+            w.pixel_snap(WORDMARK_WIDTH) + w.pixel_snap(px(-7.)) + w.pixel_snap(px(5.)) + bar_gap;
+        let vault_label = tab_label_width("连接库", w);
+        let vault_width = padding * 2. + w.pixel_snap(px(14.)) + gap + vault_label;
+        let corner_overhang = radius - half_gap;
+        let fixed = w.pixel_snap(px(6.)) + w.pixel_snap(px(18.)); // status dot and close
+        let preferred = |name: Pixels| fixed + (padding + gap) * 2. + name.min(px(180.));
+        let minimum =
+            |name: Pixels| fixed + (compact_padding + compact_gap) * 2. + name.min(px(60.));
+        let labels = self.tab_labels(w);
+        let corners = corner_overhang * 2. * f32::from(!labels.is_empty());
+        let mut full_width = corners;
+        let mut min_width = corners;
+        for &(_, width) in &labels {
+            full_width += preferred(width);
+            min_width += minimum(width);
+        }
+        let layout = tabs::Layout::new(
+            w.pixel_snap(w.viewport_size().width - left - tools),
+            logo_width,
+            vault_width,
+            arrow_width,
+            full_width,
+            min_width,
+        );
+        let resized = self.tab_layout.width != layout.width;
+        self.tab_layout = layout;
+        if !layout.logo {
+            self.logo_hover = Default::default();
+        }
         let selected_fill = match self.current() {
             None => p.bg,
             Some(t) if t.agent.is_some() => p.sidebar_bg,
@@ -232,11 +317,13 @@ impl Rusth {
             };
             let divider = Hsla::from(rgb(p.line)).opacity(0.34);
             action(cx, key, move |a, w, c| a.select(id, w, c))
+                .role(Role::Tab)
+                .aria_selected(active)
                 .group("title-tab")
                 .relative()
                 .h(content_height)
-                .px(px(12.) + half_gap)
-                .gap(px(8.))
+                .px(padding)
+                .gap(gap)
                 .flex_shrink_0()
                 .text_size(px(TAB_FONT_SIZE))
                 .when(active, |v| v.font_weight(FontWeight::SEMIBOLD))
@@ -255,51 +342,28 @@ impl Rusth {
                 })
                 .child(surface)
         };
-        // Keep the scrollable strip over the terminal, including the flared corners.
-        let reserved = if self.prefs.sidebar && self.current().is_some_and(|t| t.agent.is_none()) {
-            (self.sidebar_width(w) + 200.).max(486.)
-        } else if task.is_some() {
-            486. + 174.
-        } else {
-            486.
-        };
-        let strip_width = (w.viewport_size().width - px(reserved)).max(px(120.));
-        // Reveal the selected tab after a resize without undoing manual scrolling on repaint.
-        let resized = self.tab_strip_width != strip_width;
-        self.tab_strip_width = strip_width;
-        let corner_overhang = radius - half_gap;
-        // Allow room for both corners, padding, two gaps, the dot and close button.
-        let name_width = (strip_width - radius * 2. - px(24. + 16. + 6. + 18.)).min(px(180.));
+        let tab_padding = w.pixel_snap(layout.fit(padding, compact_padding));
+        let tab_gap = w.pixel_snap(layout.fit(gap, compact_gap));
         let mut tabs = row()
             .id("tabs")
             .track_scroll(&self.tab_scroll)
-            .min_w_0()
-            .max_w(strip_width)
+            .flex_shrink_0()
+            .w(layout.width)
             .overflow_x_scroll();
-        for (index, s) in self.sessions.iter().enumerate() {
+        // Snap cumulative edges, so rounding each tab never creates extra overflow.
+        let mut edge = px(0.);
+        for (index, (s, (name, name_width))) in self.sessions.iter().zip(labels).enumerate() {
             let id = s.id;
+            // Don't undo manual scrolling on a normal repaint.
             if resized && id == self.active {
                 self.tab_scroll.scroll_to_item(index);
             }
-            let n = self.sessions[..index]
-                .iter()
-                .filter(|v| v.c.id == s.c.id && v.agent.is_none())
-                .count();
-            let mut name = s.c.name.clone();
-            if self
-                .connections
-                .iter()
-                .any(|v| v.id != s.c.id && v.name == s.c.name)
-            {
-                name += &format!(" · {}", s.c.host)
-            }
-            if s.agent.is_some() {
-                name = format!("Agent · {name}")
-            } else if n > 0 {
-                name += &format!(" #{}", n + 1)
-            }
+            let start = w.pixel_snap(edge);
+            edge += layout.fit(preferred(name_width), minimum(name_width));
+            let width = w.pixel_snap(edge) - start;
+            let truncated = name_width > width - fixed - (tab_padding + tab_gap) * 2.;
             let previous_inactive = if index == 0 {
-                self.active != 0
+                layout.vault && self.active != 0
             } else {
                 self.active != self.sessions[index - 1].id
             };
@@ -308,6 +372,14 @@ impl Rusth {
                 id,
                 previous_inactive && self.active != id,
             )
+            .w(width)
+            .px(tab_padding)
+            .gap(tab_gap)
+            .aria_label(name.clone())
+            .when(truncated, |b| {
+                let full_name = name.clone();
+                b.tooltip(move |_, c| c.new(|_| Hint(full_name.clone(), p)).into())
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |a, e: &MouseDownEvent, _, c| {
@@ -319,12 +391,20 @@ impl Rusth {
                 MouseButton::Middle,
                 cx.listener(move |a, _, w, c| a.request_close(id, w, c)),
             )
+            .child(div().mt(px(2.)).flex_shrink_0().child(motion::status_dot(
+                s,
+                self.active == id,
+                p,
+            )))
             .child(
                 div()
                     .mt(px(2.))
-                    .child(motion::status_dot(s, self.active == id, p)),
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(name),
             )
-            .child(tab_label(name.into(), w).max_w(name_width))
             .child(
                 self.ib(cx, "关闭标签页", "x", false, move |a, w, c| {
                     a.request_close(id, w, c)
@@ -346,6 +426,7 @@ impl Rusth {
             );
         }
         let vault = tab("vault".into(), 0, false)
+            .aria_label("连接库")
             .child(
                 div()
                     .mt(px(2.))
@@ -355,7 +436,7 @@ impl Rusth {
                         |icon| icon.group_hover("title-tab", move |s| s.text_color(rgb(p.text))),
                     )),
             )
-            .child(tab_label("连接库".into(), w));
+            .child(div().mt(px(2.)).w(vault_label).child("连接库"));
         let caption_button = |button: Stateful<Div>| button.size(content_height).rounded(px(0.));
         let window_controls = row()
             .flex_shrink_0()
@@ -392,15 +473,22 @@ impl Rusth {
         row()
             .h(content_height)
             .flex_shrink_0()
-            .pl(px(15.))
-            .gap(w.pixel_snap(px(4.)))
+            .pl(left)
+            .gap(bar_gap)
             .bg(rgb(p.bar))
-            .child(wordmark(self, w, cx).h(button_height))
+            .when(layout.logo, |bar| {
+                bar.child(wordmark(self, w, cx).h(button_height))
+            })
             .child(
                 row()
-                    .min_w_0()
-                    .child(vault)
-                    .when(!self.sessions.is_empty(), |group| group.child(tabs)),
+                    .id("title-tabs")
+                    .role(Role::TabList)
+                    .aria_label("标签页")
+                    .flex_shrink_0()
+                    .when(layout.vault, |group| group.child(vault))
+                    .when(!self.sessions.is_empty(), |group| {
+                        group.child(self.tab_group(tabs, arrow_width, button_height, cx))
+                    }),
             )
             .child(
                 self.menu_button(cx, "添加连接或会话", "plus", Popup::Add)
@@ -416,14 +504,14 @@ impl Rusth {
                     action(cx, "展开侧栏查看任务", Self::toggle_side)
                         .px(px(8.))
                         .h(px(28.))
-                        .max_w(px(170.))
+                        .max_w(task_width)
                         .rounded(px(7.))
                         .hover(move |v| v.bg(rgb(p.hover)))
                         .child(label(text, 12., color).truncate()),
                 )
             })
-            .when_some(self.current().filter(|t| t.agent.is_none()), |bar, t| {
-                let (hint, icon) = match (self.prefs.sidebar, t.term.alt()) {
+            .when_some(side_toggle, |bar, alt| {
+                let (hint, icon) = match (self.prefs.sidebar, alt) {
                     (true, false) => ("收起侧栏 · Ctrl+B", "panel-right"),
                     (false, false) => ("展开侧栏 · Ctrl+B", "panel-right-open"),
                     (true, true) => ("收起侧栏 · Ctrl+Shift+B", "panel-right"),
@@ -437,7 +525,7 @@ impl Rusth {
             .child(
                 self.menu_button(cx, "设置", "sliders-horizontal", Popup::Settings(None))
                     .h(button_height)
-                    .mr(px(20.)),
+                    .mr(settings_margin),
             )
             .child(window_controls)
     }

@@ -173,5 +173,15 @@ impl Rusth {
                         a.store()
                     })),
             )
+            .when(!self.tab_layout.logo, |menu| {
+                menu.child(divider()).child(
+                    action(cx, "关于 Rusth", Self::show_about)
+                        .h(px(34.))
+                        .px(px(10.))
+                        .rounded(px(8.))
+                        .hover(move |s| s.bg(rgb(p.hover)))
+                        .child("关于 Rusth"),
+                )
+            })
     }
 }

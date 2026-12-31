@@ -995,6 +995,8 @@ fn check_tab_hover(view: &Entity<Rusth>, w: &mut Window, c: &mut App) {
 
 fn check_tab_scroll(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
     let original_width = view.read(c).prefs.sidebar_width();
+    let reduced = c.reduce_motion();
+    c.set_reduce_motion(true);
     let names = view.update(c, |a, c| {
         let names = a
             .sessions
@@ -1009,43 +1011,206 @@ fn check_tab_scroll(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
         a.select(a.sessions[1].id, w, c);
         names
     });
-    // Widen the sidebar without selecting the second tab again.
-    for (index, width) in [
-        (1, 288.),
-        (1, 480.),
-        (1, 535.),
-        (1, original_width),
-        (0, original_width),
-    ] {
+    let tabs = view.read(c).tab_scroll.clone();
+    let capture_arrows = |w: &Window, name: &str, left: bool, right: bool| {
+        let image = w.render_to_image().unwrap();
+        image.save(root.join(format!("tabs-{name}.png"))).unwrap();
+        let scale = image.width() as f32 / f32::from(w.viewport_size().width);
+        let pixel = |x: Pixels| (f32::from(x) * scale).round() as u32;
+        let bg = image.get_pixel(0, 0);
+        let contrast = |id| {
+            let center = control(id).center();
+            let color = image.get_pixel(pixel(center.x), pixel(center.y));
+            (0..3)
+                .map(|i| u32::from(color[i].abs_diff(bg[i])))
+                .sum::<u32>()
+        };
+        let l = contrast("向左滚动标签页");
+        let r = contrast("向右滚动标签页");
+        assert!(l > 0 && r > 0);
+        assert_eq!((l * 2 > r, r * 2 > l), (left, right), "{name}: {l}, {r}");
+    };
+    let visible = |index| {
+        let item = tabs.bounds_for_item(index).unwrap() + tabs.offset();
+        item.left() >= tabs.bounds().left() - px(0.1)
+            && item.right() <= tabs.bounds().right() + px(0.1)
+    };
+    let resize = |width, w: &mut Window, c: &mut App| {
         view.update(c, |a, c| {
             a.prefs.resize_sidebar(width);
-            if index == 0 {
-                a.select(a.sessions[0].id, w, c);
-            }
             c.notify();
         });
         w.draw(c).clear(c);
-        let tabs = &view.read(c).tab_scroll;
-        let active = tabs.bounds_for_item(index).unwrap() + tabs.offset();
-        assert!(tabs.max_offset().x > px(0.));
-        assert!(active.left() >= tabs.bounds().left() - px(0.1));
-        assert!(active.right() <= tabs.bounds().right() + px(0.1));
-        if width == original_width || width == 480. {
-            let name = if width == 480. {
-                "tabs-resized.png".into()
-            } else {
-                format!("tabs-scroll-{index}.png")
-            };
-            w.render_to_image().unwrap().save(root.join(name)).unwrap();
+        check_window_controls(w);
+    };
+    let add_tabs = |count, c: &mut App| {
+        // Only the original two sessions need a real SSH connection.
+        view.update(c, |a, c| {
+            while a.sessions.len() < count {
+                a.serial += 1;
+                let mut tab = Session::new(a.serial, a.sessions[0].c.clone(), None);
+                tab.term.online = true;
+                a.sessions.push(tab);
+            }
+            c.notify();
+        });
+    };
+    resize(288., w, c);
+    let wide = tabs.bounds_for_item(0).unwrap().size.width;
+    resize(480., w, c);
+    assert!(tabs.bounds_for_item(0).unwrap().size.width < wide);
+    assert!(visible(0) && visible(1));
+    assert_eq!(tabs.max_offset().x, px(0.));
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("tabs-resized.png"))
+        .unwrap();
+
+    add_tabs(4, c);
+    for (width, vault, logo, arrows, name) in [
+        (288., true, true, false, "compressed"),
+        (360., false, true, false, "no-vault"),
+        (448., false, false, false, "no-logo"),
+        (535., false, false, true, "overflow"),
+    ] {
+        resize(width, w, c);
+        let shown = |name: &str| CONTROLS.with_borrow(|v| v.contains_key(name));
+        assert_eq!(shown("vault"), vault, "sidebar {width}");
+        assert_eq!(shown("关于 Rusth"), logo);
+        assert_eq!(shown("向左滚动标签页"), arrows);
+        assert_eq!(shown("向右滚动标签页"), arrows);
+        assert_eq!(tabs.max_offset().x > px(0.), arrows);
+        assert!(visible(1));
+        if arrows {
+            capture_arrows(w, name, false, true);
+        } else {
+            assert!(visible(0) && visible(3));
+            w.render_to_image()
+                .unwrap()
+                .save(root.join(format!("tabs-{name}.png")))
+                .unwrap();
         }
     }
+    add_tabs(10, c);
+    let active = view.read(c).active;
+    press(w, c, "向左滚动标签页");
+    assert_eq!(tabs.offset().x, px(0.));
+    press(w, c, "向右滚动标签页");
+    let scrolled = tabs.offset().x;
+    assert!(scrolled < px(0.) && visible(3));
+    capture_arrows(w, "middle", true, true);
+    w.draw(c).clear(c);
+    assert_eq!(tabs.offset().x, scrolled);
+    press(w, c, "向左滚动标签页");
+    assert!(visible(0));
+    let position = tabs.bounds().center();
+    w.simulate_mouse_move(position, c);
+    w.draw(c).clear(c);
+    w.dispatch_event(
+        PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -3.)),
+            ..Default::default()
+        }),
+        c,
+    );
+    w.draw(c).clear(c);
+    assert!(tabs.offset().x < px(0.));
+    for _ in 0..10 {
+        press(w, c, "向右滚动标签页");
+    }
+    assert!(visible(9) && !visible(0));
+    assert_eq!(view.read(c).active, active);
+    capture_arrows(w, "scroll-1", true, false);
+
+    press(w, c, "设置");
+    press(w, c, "关于 Rusth");
+    assert!(matches!(view.read(c).modal, Some(Modal::About { .. })));
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    press(w, c, "添加连接或会话");
+    press(w, c, "打开连接库");
+    assert_eq!(view.read(c).active, 0);
+    w.dispatch_keystroke(Keystroke::parse("ctrl-tab").unwrap(), c);
+    w.draw(c).clear(c);
+    assert!(visible(0));
+    capture_arrows(w, "scroll-0", false, true);
+    for _ in 0..2 {
+        w.dispatch_keystroke(Keystroke::parse("ctrl-shift-tab").unwrap(), c);
+        w.draw(c).clear(c);
+    }
+    assert_eq!(view.read(c).active, view.read(c).sessions[9].id);
+    for width in [288., 480., 535.] {
+        resize(width, w, c);
+        assert!(visible(9));
+    }
+    // Closing from the right edge restores the fixed items in reverse order.
+    resize(448., w, c);
+    for count in (2..10).rev() {
+        let last = tabs.bounds_for_item(count).unwrap() + tabs.offset();
+        view.update(c, |a, _| a.sessions[count].term.online = false);
+        click_modified(
+            w,
+            c,
+            last.center(),
+            MouseButton::Middle,
+            1,
+            Modifiers::default(),
+        );
+        w.draw(c).clear(c);
+        let a = view.read(c);
+        assert_eq!(a.sessions.len(), count);
+        assert_eq!(a.active, a.sessions[count - 1].id);
+        assert!(visible(count - 1));
+        assert_eq!(a.tab_layout.scrolling, count >= 5);
+        assert_eq!(a.tab_layout.logo, count <= 3);
+        assert_eq!(a.tab_layout.vault, count == 2);
+    }
+    // Short titles keep their natural width. Changing the font weight on
+    // selection must not move any label, separator or close button.
+    add_tabs(4, c);
     view.update(c, |a, c| {
+        a.sessions[0].c.name = "DB".into();
+        a.sessions[2].c.name = "测试".into();
+        a.sessions[3].c.name = "API".into();
+        c.notify();
+    });
+    resize(330., w, c);
+    assert!(view.read(c).tab_layout.vault);
+    let bounds = || {
+        (0..4)
+            .map(|i| tabs.bounds_for_item(i).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = bounds();
+    assert!(before[0].size.width < before[1].size.width);
+    click_modified(
+        w,
+        c,
+        before[0].center(),
+        MouseButton::Left,
+        1,
+        Modifiers::default(),
+    );
+    w.draw(c).clear(c);
+    assert_eq!(view.read(c).active, view.read(c).sessions[0].id);
+    assert_eq!(bounds(), before);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("tabs-mixed.png"))
+        .unwrap();
+    view.update(c, |a, c| {
+        a.sessions.truncate(2);
+        a.prefs.resize_sidebar(original_width);
         for (s, name) in a.sessions.iter_mut().zip(names) {
             s.c.name = name;
         }
-        c.notify();
+        a.select(a.sessions[0].id, w, c);
     });
+    c.set_reduce_motion(reduced);
     w.draw(c).clear(c);
+    assert_eq!(tabs.max_offset().x, px(0.));
+    assert_eq!(tabs.offset().x, px(0.));
+    assert!(visible(0) && visible(1));
 }
 
 fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
