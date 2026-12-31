@@ -259,6 +259,23 @@ impl russh::client::Handler for ClientHandler {
         Ok(accepted)
     }
 
+    // russh 0.67 handles rekeys separately. Keep the existing known-hosts
+    // approval policy instead of silently changing how key rotation is handled.
+    async fn check_server_key_rekey(
+        &mut self,
+        key: russh::client::RekeyServerKey<'_>,
+    ) -> Result<bool> {
+        let accepted = self
+            .known_hosts
+            .verify(&self.host, self.port, key.presented)?;
+        if accepted {
+            (self.event_hook)(SessionEvent::Stage {
+                stage: ConnectionStage::HostKeyVerified,
+            });
+        }
+        Ok(accepted)
+    }
+
     async fn data(
         &mut self,
         channel: russh::ChannelId,
@@ -512,11 +529,10 @@ impl SshSession {
         // An idle shell is silent by design, so silence must never close the
         // session: keepalives hold NAT mappings open, and only unanswered ones
         // (keepalive_max consecutive) count as a dead server.
-        let config = Arc::new(russh::client::Config {
-            keepalive_interval: Some(std::time::Duration::from_secs(60)),
-            keepalive_max: 3,
-            ..Default::default()
-        });
+        let mut config = russh::client::Config::default();
+        config.keepalive_interval = Some(std::time::Duration::from_secs(60));
+        config.keepalive_max = 3;
+        let config = Arc::new(config);
         let connect = russh::client::connect(config, (host.as_str(), port), handler);
         let mut session =
             match tokio::time::timeout(std::time::Duration::from_secs(20), connect).await {

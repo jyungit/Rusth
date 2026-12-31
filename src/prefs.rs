@@ -55,10 +55,10 @@ pub fn command_scope(host: &rusth_core::ConnectionInfo, fingerprint: &str) -> St
         "{}\0{}\0{}\0{}\0{}",
         host.id, host.host, host.port, host.username, fingerprint
     );
-    format!("{:x}", Sha256::digest(key.as_bytes()))
+    hex::encode(Sha256::digest(key.as_bytes()))
 }
 pub fn directory_key(path: &str) -> Option<String> {
-    (!path.is_empty()).then(|| format!("{:x}", Sha256::digest(path.as_bytes())))
+    (!path.is_empty()).then(|| hex::encode(Sha256::digest(path.as_bytes())))
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
