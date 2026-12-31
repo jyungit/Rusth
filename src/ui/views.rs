@@ -2,6 +2,31 @@ use super::controls::*;
 use super::*;
 
 pub(super) const TITLE_BAR_HEIGHT: f32 = 42.;
+const UI_FONT: &str = "Segoe UI";
+const TAB_FONT_SIZE: f32 = 13.;
+
+fn tab_label(text: SharedString, w: &Window) -> Div {
+    // Reserve the wider of both weights so selection never resizes adjacent tabs.
+    let measure = |weight| {
+        let mut face = font(UI_FONT);
+        face.weight = weight;
+        let run = TextRun {
+            font: face,
+            len: text.len(),
+            ..Default::default()
+        };
+        w.text_system()
+            .layout_line(&text, px(TAB_FONT_SIZE), &[run], None)
+            .width
+    };
+    let width = measure(FontWeight::NORMAL).max(measure(FontWeight::SEMIBOLD));
+    // Keep a small device-pixel cushion for fallback CJK glyph metrics.
+    div()
+        .mt(px(2.))
+        .w(width.ceil() + px(2.))
+        .truncate()
+        .child(text)
+}
 
 // Two quarter-circle cutouts join the selected tab to the surface below.
 fn selected_tab(surface: Div, fill: u32, radius: Pixels) -> Div {
@@ -212,7 +237,7 @@ impl Rusth {
                 .px(px(12.) + half_gap)
                 .gap(px(8.))
                 .flex_shrink_0()
-                .text_size(px(13.))
+                .text_size(px(TAB_FONT_SIZE))
                 .when(active, |v| v.font_weight(FontWeight::SEMIBOLD))
                 .text_color(rgb(if active { p.text } else { p.dim }))
                 .hover(move |s| s.text_color(rgb(p.text)))
@@ -278,7 +303,7 @@ impl Rusth {
                         .mt(px(2.))
                         .child(motion::status_dot(s, self.active == id, p)),
                 )
-                .child(div().mt(px(2.)).max_w(name_width).truncate().child(name))
+                .child(tab_label(name.into(), w).max_w(name_width))
                 .child(
                     self.ib(cx, "关闭标签页", "x", false, move |a, w, c| {
                         a.request_close(id, w, c)
@@ -309,7 +334,7 @@ impl Rusth {
                         |icon| icon.group_hover("title-tab", move |s| s.text_color(rgb(p.text))),
                     )),
             )
-            .child(div().mt(px(2.)).child("连接库"));
+            .child(tab_label("连接库".into(), w));
         let caption_button = |button: Stateful<Div>| button.size(content_height).rounded(px(0.));
         let window_controls = row()
             .flex_shrink_0()
@@ -787,7 +812,7 @@ impl Render for Rusth {
             .relative()
             .size_full()
             .overflow_hidden()
-            .font_family("Segoe UI")
+            .font_family(UI_FONT)
             .text_size(px(13.))
             .line_height(px(19.))
             .text_color(rgb(p.text))
