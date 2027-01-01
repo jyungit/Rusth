@@ -5,6 +5,7 @@ use crate::{
 };
 use async_channel::Sender;
 use rusth_core::{
+    performance::{ProbeError, Snapshot},
     sftp,
     ssh::{KnownHosts, NameQuery, Sessions, SshSession},
     *,
@@ -25,6 +26,45 @@ pub struct AppState {
     pub runtime: tokio::runtime::Handle,
 }
 pub type Id = u64;
+
+pub type Sample = Result<Box<Snapshot>, ProbeError>;
+
+// Only the foreground performance panel owns a worker. The UI clock drives
+// requests, so neither a slow SSH round trip nor a stalled UI queues samples.
+pub struct Monitor {
+    pub id: Id,
+    pub token: uuid::Uuid,
+    pub busy: bool,
+    started: Option<Instant>,
+    requests: mpsc::Sender<bool>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Monitor {
+    pub fn request(&mut self, manual: bool, error: Option<ProbeError>) {
+        let delay = if error.is_some() { 10 } else { 2 };
+        if self.busy
+            || (!manual
+                && self.started.is_some_and(|at| {
+                    error == Some(ProbeError::Unsupported)
+                        || at.elapsed() < Duration::from_secs(delay)
+                }))
+        {
+            return;
+        }
+        if self.requests.try_send(manual).is_ok() {
+            self.started = Some(Instant::now());
+            self.busy = true;
+        }
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 pub enum Input {
     Bytes(Vec<u8>),
     Size(u32, u32),
@@ -109,6 +149,7 @@ pub enum Msg {
     Ssh(Id, SessionEvent),
     Connected(Id, mpsc::UnboundedSender<Input>, Option<String>),
     Latency(Id, Option<u64>),
+    Performance(Id, uuid::Uuid, Sample),
     Suggestions(Id, uuid::Uuid, Option<Suggestions>),
     Trust(Id, HostKeyInfo, bool),
     Failed(Id, String),
@@ -239,6 +280,47 @@ impl AppState {
         self.local_edits.unregister(&s).await;
         let _ = self.sessions.remove(&s).await;
     }
+
+    pub fn monitor(self: &Arc<Self>, id: Id, tx: Sender<Msg>) -> Monitor {
+        let state = self.clone();
+        let token = uuid::Uuid::new_v4();
+        let (requests, mut rx) = mpsc::channel(1);
+        let task = self.runtime.spawn(async move {
+            let mut probe = None;
+            while let Some(manual) = rx.recv().await {
+                let result = async {
+                    let source = match &mut probe {
+                        Some(source) => source,
+                        None => {
+                            let ssh = state
+                                .sessions
+                                .get(&id.to_string())
+                                .await
+                                .map_err(|_| ProbeError::Channel)?;
+                            probe.insert(ssh.performance_probe().await?)
+                        }
+                    };
+                    source.sample(manual).await.map(Box::new)
+                }
+                .await;
+                if result.is_err() {
+                    probe = None;
+                }
+                if tx.try_send(Msg::Performance(id, token, result)).is_err() {
+                    break;
+                }
+            }
+        });
+        Monitor {
+            id,
+            token,
+            requests,
+            task: task.abort_handle(),
+            busy: false,
+            started: None,
+        }
+    }
+
     pub async fn login(
         self: Arc<Self>,
         id: Id,

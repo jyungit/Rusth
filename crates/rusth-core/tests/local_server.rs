@@ -20,9 +20,12 @@ use rusth_core::{
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+type PendingChannel = mpsc::UnboundedSender<(ChannelOpenHandle, Channel<Msg>)>;
+
 #[derive(Clone)]
 struct TestServer {
     root: PathBuf,
+    hold_after_login: Option<PendingChannel>,
 }
 
 impl russh::server::Server for TestServer {
@@ -34,6 +37,8 @@ impl russh::server::Server for TestServer {
             channels: Default::default(),
             shell_channel: None,
             command: Vec::new(),
+            hold_after_login: self.hold_after_login.clone(),
+            sftp_started: false,
         }
     }
 }
@@ -43,6 +48,8 @@ struct TestSshSession {
     channels: Arc<tokio::sync::Mutex<HashMap<ChannelId, Channel<Msg>>>>,
     shell_channel: Option<ChannelId>,
     command: Vec<u8>,
+    hold_after_login: Option<PendingChannel>,
+    sftp_started: bool,
 }
 
 impl russh::server::Handler for TestSshSession {
@@ -80,6 +87,10 @@ impl russh::server::Handler for TestSshSession {
         reply: ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
+        if let Some(hold) = self.hold_after_login.as_ref().filter(|_| self.sftp_started) {
+            let _ = hold.send((reply, channel));
+            return Ok(());
+        }
         self.channels.lock().await.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
@@ -119,6 +130,7 @@ impl russh::server::Handler for TestSshSession {
     ) -> Result<(), Self::Error> {
         self.channels.lock().await.remove(&channel);
         match command {
+            b"sh -s" if self.hold_after_login.is_some() => return Ok(()),
             b"getent passwd 1000 | cut -d: -f1,3" | b"getent passwd 1001 | cut -d: -f1,3" => {
                 session.channel_success(channel)?;
                 session.data(channel, b"tester:1000\n".as_slice())?;
@@ -177,6 +189,7 @@ impl russh::server::Handler for TestSshSession {
             return Ok(());
         }
         session.channel_success(channel_id)?;
+        self.sftp_started = true;
         let channel = self.channels.lock().await.remove(&channel_id).unwrap();
         let root = self.root.clone();
         tokio::spawn(async move {
@@ -462,14 +475,21 @@ fn prepare_root(root: &Path) {
     std::fs::write(root.join("welcome.txt"), b"hello from test server").unwrap();
 }
 
-async fn serve(root: PathBuf, listener: TcpListener) -> u16 {
+async fn serve(
+    root: PathBuf,
+    listener: TcpListener,
+    hold_after_login: Option<PendingChannel>,
+) -> u16 {
     let port = listener.local_addr().unwrap().port();
     let mut config = russh::server::Config::default();
     config.auth_rejection_time = Duration::from_secs(1);
     config.auth_rejection_time_initial = Some(Duration::ZERO);
     config.keys = vec![PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap()];
     let config = Arc::new(config);
-    let mut server = TestServer { root };
+    let mut server = TestServer {
+        root,
+        hold_after_login,
+    };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
     });
@@ -484,7 +504,7 @@ async fn start_server(root: PathBuf) -> u16 {
 async fn start_server_on_port(root: PathBuf, port: u16) -> u16 {
     prepare_root(&root);
     let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
-    serve(root, listener).await
+    serve(root, listener, None).await
 }
 
 async fn wait_for_output(receiver: &mut mpsc::UnboundedReceiver<SessionEvent>, expected: &[u8]) {
@@ -577,6 +597,52 @@ async fn rejected_integration_exec_reopens_an_ordinary_pty() {
 }
 
 #[tokio::test]
+async fn cancelled_performance_handshakes_close_late_channels() {
+    use russh::ChannelMsg;
+    let temp = tempfile::tempdir().unwrap();
+    let (hold, mut pending) = mpsc::unbounded_channel();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = serve(temp.path().into(), listener, Some(hold)).await;
+    let connect = |approval| {
+        SshSession::connect_with_known_hosts(
+            "127.0.0.1".into(),
+            port,
+            "tester".into(),
+            Credentials::Password("test-password".into()),
+            Arc::new(
+                KnownHosts::open(temp.path().join("hosts.json"))
+                    .unwrap()
+                    .approving_host_key(approval),
+            ),
+            Arc::new(|_| {}),
+        )
+    };
+    let unknown = connect(None).await;
+    let ssh = connect(Some(approved_fingerprint(&unknown))).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for after_open in [false, true] {
+            let client = ssh.clone();
+            let task = tokio::spawn(async move { client.performance_probe().await });
+            let (reply, mut ch) = pending.recv().await.unwrap();
+            if after_open {
+                reply.accept().await;
+                assert!(matches!(ch.wait().await, Some(ChannelMsg::Exec { command, .. }) if command == b"sh -s"));
+                task.abort();
+                let _ = task.await;
+            } else {
+                task.abort();
+                let _ = task.await;
+                reply.accept().await;
+            }
+            // No command payload should reach a channel after cancellation.
+            assert!(matches!(ch.wait().await, Some(ChannelMsg::Close)));
+        }
+    }).await.expect("cancelled performance channel leaked");
+    ssh.sftp.canonicalize(".").await.unwrap();
+    ssh.disconnect().await.unwrap();
+}
+
+#[tokio::test]
 async fn password_pty_and_sftp_round_trip() {
     let temporary = tempfile::tempdir().unwrap();
     let port = start_server(temporary.path().join("remote")).await;
@@ -647,6 +713,12 @@ async fn password_pty_and_sftp_round_trip() {
         wait_for_output(&mut receiver, b"test@rusth:~$").await;
     }
     while receiver.try_recv().is_ok() {}
+    // A restricted server rejects exec. The existing terminal and SFTP
+    // subsystem must keep working and never receive the collector script.
+    assert!(matches!(
+        session.performance_probe().await,
+        Err(rusth_core::performance::ProbeError::Channel)
+    ));
     assert_eq!(
         session.remote_owner_name(1000).await.as_deref(),
         Some("tester")

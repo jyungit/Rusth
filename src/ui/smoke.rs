@@ -659,6 +659,9 @@ fn check_help(
         query.update(c, |f, c| f.set("F2", c));
         w.draw(c).clear(c);
         control("help-results-2");
+        query.update(c, |f, c| f.set("F5", c));
+        w.draw(c).clear(c);
+        control("help-results-2");
         query.update(c, |f, c| f.set("no matching shortcut", c));
         press(w, c, "清空帮助关键词");
         assert!(query.read(c).content.is_empty());
@@ -666,6 +669,9 @@ fn check_help(
         w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
         assert!(query.read(c).content.is_empty());
         press(w, c, "怎样让文件面板跟随终端目录？");
+        press(w, c, "性能侧栏");
+        press(w, c, "为什么有些数据不可用？");
+        capture("help-performance", w);
         press(w, c, "MCP 与 Agent");
         press(w, c, "勾选主机授权意味着什么？");
         capture("help-agent", w);
@@ -1211,6 +1217,308 @@ fn check_tab_scroll(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &st
     assert_eq!(tabs.max_offset().x, px(0.));
     assert_eq!(tabs.offset().x, px(0.));
     assert!(visible(0) && visible(1));
+}
+
+fn check_performance(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
+    use rusth_core::performance::{Cpu, Disk, Gpu, Memory, ProbeError, Snapshot};
+    let gb = 1 << 30;
+    let reduced = c.reduce_motion();
+    c.set_reduce_motion(true);
+    let original = view.read(c).prefs.clone();
+    let id = view.read(c).active;
+    let original_visible = view.read(c).window_visible;
+    // Draw known values at both sidebar limits without running any remote probes.
+    view.update(c, |a, c| {
+        a.window_visible = false;
+        let t = a.tab(id).unwrap();
+        t.term.hover = None;
+        t.performance.update(Snapshot {
+            os: "Ubuntu 24.04".into(),
+            cpu: Cpu {
+                model: "AMD Ryzen 9 7950X".into(),
+                cores: Some(16),
+                logical: false,
+                temperature: Some(53.),
+                mhz: Some(3820),
+                usage: Some(37.),
+            },
+            memory: Memory {
+                kind: "DDR5".into(),
+                total: Some(64 * gb),
+                available: Some(25 * gb),
+                speed: Some("5600 MT/s".into()),
+                swap_total: Some(8 * gb),
+                swap_free: Some(7 * gb),
+            },
+            gpus: [72., 19.]
+                .into_iter()
+                .enumerate()
+                .map(|(i, u)| Gpu {
+                    id: i.to_string(),
+                    model: "NVIDIA GeForce RTX 4090".into(),
+                    usage: Some(u),
+                    temperature: Some(if i == 0 { 68. } else { 46. }),
+                    vram_used: Some(if i == 0 { 168 * gb / 10 } else { 43 * gb / 10 }),
+                    vram_total: Some(24 * gb),
+                })
+                .collect(),
+            disks: [("/", 412, 931), ("/data", 1248, 1863)]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (mount, used, total))| Disk {
+                    device: format!("nvme{i}n1"),
+                    mounts: vec![mount.into()],
+                    ssd: true,
+                    total: total * gb,
+                    used: used * gb,
+                    read_per_sec: Some(124 * gb / 1024),
+                    write_per_sec: Some(38 * gb / 1024),
+                    healthy: (i == 0).then_some(true),
+                })
+                .collect(),
+        });
+        c.notify();
+    });
+    let tabs = || ["文件", "命令", "性能"].map(control);
+    let check_metadata = || {
+        let [user, os, time] =
+            ["performance-user", "performance-os", "performance-time"].map(control);
+        assert!(user.right() < os.left() && os.right() < time.left());
+        assert!(
+            user.size.width >= px(44.) && os.size.width >= px(70.) && time.size.width >= px(68.)
+        );
+        assert!((user.center().y - os.center().y).abs() <= px(1.));
+        assert!((time.center().y - os.center().y).abs() <= px(1.));
+        let toolbar_bottom = control("性能").bottom() + px(3.);
+        let cards_top = control("device-0").top();
+        assert!((os.center().y - (toolbar_bottom + cards_top) * 0.5).abs() <= px(1.));
+        [user, os, time]
+    };
+    let stationary = tabs();
+    press(w, c, "命令");
+    assert_eq!(tabs(), stationary);
+    press(w, c, "搜索");
+    assert!(view.read(c).filter_open);
+    press(w, c, "性能");
+    assert_eq!(tabs(), stationary);
+    assert!(!view.read(c).filter_open);
+    assert_eq!(
+        Prefs::load(root).unwrap().sidebar_view,
+        SidebarView::Performance
+    );
+    for (theme, width) in [(0, 360.), (1, 338.), (2, 337.), (3, 288.), (4, 620.)] {
+        view.update(c, |a, c| {
+            a.prefs.theme = theme;
+            a.prefs.resize_sidebar(width);
+            c.notify();
+        });
+        w.draw(c).clear(c);
+        press(w, c, "device-2");
+        let gpu = control("device-2");
+        let ram = control("device-1");
+        let side = control("性能");
+        let pause = control("暂停采样");
+        assert!(gpu.right() < ram.left() && ram.bottom() < gpu.top());
+        assert!(side.right() < pause.left());
+        let [user, os, time] = check_metadata();
+        assert!((os.center().x - (user.left() + time.right()) * 0.5).abs() <= px(1.));
+        for index in [0, 2, 3] {
+            let card = control(&format!("device-{index}"));
+            let temp = control(&format!("device-temp-{index}"));
+            let inset = if width <= 303. {
+                7.
+            } else if width <= 339. {
+                9.
+            } else {
+                12.
+            };
+            assert!((card.right() - temp.right() - px(inset)).abs() <= px(1.));
+            assert!(temp.top() > card.center().y && temp.bottom() <= card.bottom());
+        }
+        assert_eq!(view.read(c).current().unwrap().performance.selected, 2);
+        w.simulate_mouse_move(ram.center(), c);
+        w.draw(c).clear(c);
+        let image = w.render_to_image().unwrap();
+        let p = view.read(c).p;
+        let scale = image.width() as f32 / f32::from(w.viewport_size().width);
+        let pixel = |v: Pixels| (f32::from(v) * scale).round() as u32;
+        let color = |ctrl: Bounds<Pixels>, x: f32, y: f32| {
+            let pt = ctrl.origin + point(px(x), px(y));
+            image.get_pixel(pixel(pt.x), pixel(pt.y)).0
+        };
+        assert_eq!(color(pause, 5., 14.)[..3], p.sidebar_bg.to_be_bytes()[1..]);
+        assert_eq!(color(side, 15., 3.)[..3], p.hover.to_be_bytes()[1..]);
+        assert_eq!(color(gpu, 10., 5.)[..3], p.hover.to_be_bytes()[1..]);
+        // The entire gap below the metadata is clear, including the old rule.
+        for y in 2..13 {
+            let pt = point(os.center().x, os.bottom() + px(y as f32));
+            assert_eq!(
+                image.get_pixel(pixel(pt.x), pixel(pt.y)).0[..3],
+                p.sidebar_bg.to_be_bytes()[1..]
+            );
+        }
+        let hover = controls::sidebar_hover(p);
+        assert!(color(ram, 10., 5.)[..3]
+            .iter()
+            .zip([hover.r, hover.g, hover.b])
+            .all(|(&n, v)| n.abs_diff((v * 255.).round() as u8) <= 1));
+        assert!(
+            (11..=22).any(|x| color(pause, x as f32, 14.)[..3] != p.sidebar_bg.to_be_bytes()[1..]),
+            "pause icon must be drawn"
+        );
+        image
+            .save(root.join(format!("performance-{theme}.png")))
+            .unwrap();
+        if theme == 0 || theme == 3 {
+            let positions = tabs();
+            press(w, c, "文件");
+            assert_eq!(tabs(), positions);
+            let file_tools = ["搜索", "刷新 · F5", "更多远程文件操作"].map(control);
+            assert!(control("性能").right() < file_tools[0].left());
+            w.simulate_mouse_move(control("命令").center(), c);
+            w.draw(c).clear(c);
+            let files = w.render_to_image().unwrap();
+            for tool in file_tools {
+                let pt = tool.origin + point(px(5.), px(14.));
+                assert_eq!(
+                    files.get_pixel(pixel(pt.x), pixel(pt.y)).0[..3],
+                    p.sidebar_bg.to_be_bytes()[1..]
+                );
+            }
+            let pt = control("命令").origin + point(px(15.), px(3.));
+            assert_eq!(
+                files.get_pixel(pixel(pt.x), pixel(pt.y)).0[..3],
+                color(ram, 10., 5.)[..3]
+            );
+            files
+                .save(root.join(format!("sidebar-files-{theme}.png")))
+                .unwrap();
+            press(w, c, "命令");
+            assert_eq!(tabs(), positions);
+            assert!(control("性能").right() < control("搜索").left());
+            press(w, c, "性能");
+            assert_eq!(tabs(), positions);
+        }
+    }
+    for (index, name) in [(4, "ssd"), (5, "unknown")] {
+        press(w, c, &format!("device-{index}"));
+        w.render_to_image()
+            .unwrap()
+            .save(root.join(format!("performance-{name}.png")))
+            .unwrap();
+    }
+    w.dispatch_keystroke(Keystroke::parse("delete").unwrap(), c);
+    assert!(view.read(c).modal.is_none() && view.read(c).current().unwrap().inspecting.is_none());
+    w.dispatch_keystroke(Keystroke::parse("space").unwrap(), c);
+    assert!(view.read(c).current().unwrap().performance.paused);
+    w.dispatch_keystroke(Keystroke::parse("space").unwrap(), c);
+    assert!(!view.read(c).current().unwrap().performance.paused);
+    w.dispatch_keystroke(Keystroke::parse("up").unwrap(), c);
+    assert_eq!(view.read(c).current().unwrap().performance.selected, 3);
+    // Keep all three entries visible with long labels at the minimum width.
+    let username = view.update(c, |a, c| {
+        a.prefs.resize_sidebar(288.);
+        a.prefs.theme = 0;
+        let t = a.tab(id).unwrap();
+        let old = std::mem::replace(&mut t.c.username, "administration-production".into());
+        t.performance = Default::default();
+        t.performance.update(Snapshot {
+            os: "Debian GNU/Linux 12 (bookworm)".into(),
+            cpu: Cpu {
+                cores: Some(128),
+                logical: true,
+                ..Default::default()
+            },
+            gpus: vec![Gpu {
+                vram_used: Some(1895 * gb / 2048),
+                vram_total: Some(24 * gb),
+                temperature: Some(101.),
+                ..Default::default()
+            }],
+            disks: vec![Disk {
+                device: "nvme0n1".into(),
+                mounts: vec!["/data".into()],
+                ssd: true,
+                total: 1863 * gb,
+                used: 943 * gb,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        c.notify();
+        old
+    });
+    press(w, c, "暂停采样");
+    let [user, _, time] = check_metadata();
+    assert!((time.right() - user.left() - px(264.)).abs() <= px(1.));
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("performance-narrow-paused.png"))
+        .unwrap();
+    // Exercise a grid taller than the viewport and the two-digit GPU label
+    // at the minimum sidebar width. The selected details must be reachable.
+    view.update(c, |a, c| {
+        let t = a.tab(id).unwrap();
+        t.c.username = username;
+        let state = &mut t.performance;
+        *state = Default::default();
+        state.update(Snapshot {
+            os: "Linux".into(),
+            gpus: (0..20)
+                .map(|i| Gpu {
+                    id: i.to_string(),
+                    model: format!("Example graphics processor with a long model name {i}"),
+                    usage: Some(100.),
+                    vram_used: Some(64 * gb),
+                    vram_total: Some(64 * gb),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        c.notify();
+    });
+    w.draw(c).clear(c);
+    assert!(
+        control("device-21").top() > w.viewport_size().height,
+        "first {:?}, last {:?}, viewport {:?}",
+        control("device-0"),
+        control("device-21"),
+        w.viewport_size()
+    );
+    press(w, c, "device-5");
+    w.draw(c).clear(c);
+    assert!(control("device-21").bottom() < w.viewport_size().height - px(120.));
+    press(w, c, "device-21");
+    assert_eq!(view.read(c).current().unwrap().performance.selected, 21);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("performance-many.png"))
+        .unwrap();
+    w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), c);
+    assert!(view.read(c).focus.is_focused(w));
+    view.update(c, |a, c| {
+        a.prefs = original;
+        a.prefs.sidebar_view = SidebarView::Performance;
+        a.window_visible = original_visible;
+        let state = &mut a.tab(id).unwrap().performance;
+        *state = Default::default();
+        state.error = Some(ProbeError::Unsupported);
+        c.notify();
+    });
+    w.draw(c).clear(c);
+    w.render_to_image()
+        .unwrap()
+        .save(root.join("performance-unavailable.png"))
+        .unwrap();
+    press(w, c, "文件");
+    view.update(c, |a, c| {
+        a.tab(id).unwrap().performance = Default::default();
+        w.focus(&a.focus, c);
+        c.notify();
+    });
+    c.set_reduce_motion(reduced);
+    w.draw(c).clear(c);
 }
 
 fn check_sidebar(view: &Entity<Rusth>, w: &mut Window, c: &mut App, root: &std::path::Path) {
@@ -1806,6 +2114,7 @@ impl Rusth {
                         check_about(&weak.upgrade().unwrap(), w, c, &path, "about");
                         check_latency(&weak.upgrade().unwrap(), w, c, &path);
                         check_activity(&weak.upgrade().unwrap(), w, c, &path);
+                        check_performance(&weak.upgrade().unwrap(), w, c, &path);
                     }
                     if step == 14 {
                         // Capture dialogs in their settled state even when several
@@ -1925,9 +2234,9 @@ impl Rusth {
                                 a.dismiss(w,c);
                                 w.resize(size(px(960.),px(640.)));
                             }
-                            20 => {assert_eq!(a.current().unwrap().term.markers.len(), 4); a.prefs.commands=true;}
+                            20 => {assert_eq!(a.current().unwrap().term.markers.len(), 4); a.prefs.sidebar_view=SidebarView::Commands;}
                             22 => {
-                                a.prefs.commands=false;
+                                a.prefs.sidebar_view=SidebarView::Files;
                                 let entry = a.current().unwrap().files.iter().find(|e|e.name=="welcome.txt").unwrap().clone();
                                 a.inspect(a.active, entry, true);
                             }

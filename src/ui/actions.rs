@@ -24,6 +24,7 @@ impl Rusth {
         }
         self.help = None;
         self.active = id;
+        self.poll_performance(false);
         if let Some(index) = self.sessions.iter().position(|t| t.id == id) {
             self.tab_scroll.scroll_to_item(index);
         }
@@ -916,6 +917,9 @@ impl Rusth {
                     t.pending = None;
                     t.tasks_open = false;
                 }
+                if id == self.active {
+                    self.monitor = None;
+                }
             }
             Msg::Latency(id, ms) => {
                 if let Some(t) = self.tab(id).filter(|t| t.term.online) {
@@ -953,6 +957,7 @@ impl Rusth {
                     if let Some(launch) = open_agent {
                         self.launch_agent(id, launch, w, cx);
                     }
+                    self.poll_performance(false);
                 }
             }
             Msg::ShellPath(id, change, resolved) => {
@@ -1040,6 +1045,7 @@ impl Rusth {
                     t.edits = edits
                 }
             }
+            Msg::Performance(id, token, result) => self.receive_performance(id, token, result),
             Msg::Progress(id, status, percent) => {
                 if let Some(job) = self.tab(id).and_then(|t| t.job.as_mut()) {
                     if matches!(job.op, Job::Drag(..)) && job.flow.is_none() {
@@ -1169,6 +1175,7 @@ impl Rusth {
                     self.toast = None
                 }
                 let mut due = vec![];
+                self.poll_performance(false);
                 for t in &mut self.sessions {
                     if let Some(a) = &mut t.agent {
                         if a.locked()

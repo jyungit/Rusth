@@ -284,7 +284,7 @@ impl Rusth {
             240 => {
                 wait!(prompt && self.commands().len() == 1);
                 assert_eq!(self.commands()[0].count, 1);
-                self.prefs.commands = true;
+                self.prefs.sidebar_view = SidebarView::Commands;
             }
             241 | 242 => {
                 assert_eq!(self.commands()[0].favorite, step == 242);
@@ -295,7 +295,7 @@ impl Rusth {
             }
             243 => {
                 assert!(self.commands().is_empty());
-                self.prefs.commands = false;
+                self.prefs.sidebar_view = SidebarView::Files;
                 self.select(self.sessions[0].id, w, c);
             }
             244 => {
@@ -906,7 +906,7 @@ impl Rusth {
                 wait!(prompt);
                 assert!(t.prediction.list);
                 self.select(self.sessions[1].id, w, c);
-                self.prefs.commands = true;
+                self.prefs.sidebar_view = SidebarView::Commands;
             }
             377 => {
                 assert!(self.commands().is_empty());

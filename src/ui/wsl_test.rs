@@ -185,7 +185,7 @@ impl Trial {
     }
 }
 
-// The terminal uses the same two insets in both sidebar modes. Measure columns
+// The terminal uses the same two insets in all sidebar modes. Measure columns
 // with the active font, rather than relying on a particular installed font.
 fn check_panel_grid(t: &Session) {
     let term = &t.term;
@@ -197,6 +197,114 @@ fn check_panel_grid(t: &Session) {
     let width = 960. - 360. - 2. * 20. - minimap;
     assert_eq!(term.rect.size.width, px(width));
     assert_eq!(term.size().0, (width / term.cw).floor() as u32);
+}
+
+// Keep a real PTY live while the independent sampling channel is opened,
+// refreshed, cancelled, and moved between the two authenticated sessions.
+async fn check_performance(view: &Entity<Rusth>, cx: &mut AsyncWindowContext, trial: &Trial) {
+    use super::smoke::{control, press};
+    let (first, history, screen) = cx
+        .update(|w, c| {
+            let a = view.read(c);
+            let before = (
+                a.active,
+                a.commands().to_vec(),
+                a.current().unwrap().term.screen(),
+            );
+            let tabs = || ["文件", "命令", "性能"].map(control);
+            let positions = tabs();
+            // The test driver paints a hidden window. Simulate restoring it.
+            view.update(c, |a, _| a.window_visible = true);
+            press(w, c, "性能");
+            assert_eq!(positions, tabs());
+            assert!(view.read(c).monitor.is_some());
+            before
+        })
+        .unwrap();
+    let mut last = None;
+    for stage in 0..5 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let ready = cx
+                .update(|w, c| {
+                    w.draw(c).clear(c);
+                    let a = view.read(c);
+                    let t = a.current().unwrap();
+                    assert_eq!(t.performance.error, None);
+                    if t.performance.updated == last || t.performance.updated.is_none() {
+                        return false;
+                    }
+                    last = t.performance.updated;
+                    check_panel_grid(t);
+                    assert_eq!(a.commands(), history);
+                    if t.id == first {
+                        assert_eq!(t.term.screen(), screen);
+                    }
+                    control("device-2"); // WSL always has a mounted root filesystem.
+                    match stage {
+                        0 => {
+                            trial.snapshot("performance", w, c);
+                            w.dispatch_keystroke(Keystroke::parse("right").unwrap(), c);
+                        }
+                        1 => {
+                            assert_eq!(view.read(c).current().unwrap().performance.selected, 1);
+                            press(w, c, "暂停采样");
+                            assert!(view.read(c).monitor.is_none());
+                            trial.snapshot("performance-paused", w, c);
+                            press(w, c, "刷新性能数据");
+                        }
+                        2 => {
+                            assert!(view.read(c).current().unwrap().performance.paused);
+                            assert!(view.read(c).monitor.is_none());
+                            press(w, c, "继续采样");
+                        }
+                        3 => {
+                            press(w, c, "device-2");
+                            assert_eq!(view.read(c).current().unwrap().performance.selected, 2);
+                            trial.snapshot("performance-device", w, c);
+                            w.dispatch_keystroke(Keystroke::parse("ctrl-tab").unwrap(), c);
+                            assert_ne!(view.read(c).active, first);
+                            assert!(view
+                                .read(c)
+                                .current()
+                                .unwrap()
+                                .performance
+                                .updated
+                                .is_none());
+                            last = None;
+                        }
+                        _ => {
+                            assert_eq!(view.read(c).current().unwrap().performance.selected, 0);
+                            w.dispatch_keystroke(Keystroke::parse("ctrl-b").unwrap(), c);
+                            assert!(view.read(c).monitor.is_none());
+                            w.dispatch_keystroke(Keystroke::parse("ctrl-b").unwrap(), c);
+                            w.dispatch_keystroke(Keystroke::parse("ctrl-shift-tab").unwrap(), c);
+                            assert_eq!(view.read(c).current().unwrap().performance.selected, 2);
+                            view.update(c, |a, _| {
+                                a.window_visible = false;
+                                a.poll_performance(false);
+                                assert!(a.monitor.is_none());
+                                a.window_visible = w.is_visible();
+                            });
+                            press(w, c, "文件");
+                            assert!(view.read(c).monitor.is_none());
+                        }
+                    }
+                    true
+                })
+                .unwrap();
+            if ready {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Performance stage {stage} timed out"
+            );
+        }
+    }
 }
 
 // Exercise the sidebar using its actual hit targets at 960 x 640.
@@ -253,9 +361,15 @@ impl Rusth {
             let mut step = 0;
             let mut samples = Vec::new();
             let mut captures = Vec::new();
+            let mut checked_performance = false;
             let mut overlay_drawn_at = None;
             let mut since = Instant::now();
             loop {
+                if step == 76 && !checked_performance {
+                    check_performance(&weak.upgrade().unwrap(), cx, &trial).await;
+                    checked_performance = true;
+                    since = Instant::now();
+                }
                 let sampling = trial.motion && matches!(step, 11 | 13);
                 cx.background_executor()
                     .timer(Duration::from_millis(if sampling { 90 } else { 180 }))
@@ -918,12 +1032,12 @@ impl Rusth {
                 ));
                 self.confirm(false, w, c);
                 assert!(self.current().unwrap().pending.is_some());
-                self.prefs.commands = true;
+                self.prefs.sidebar_view = SidebarView::Commands;
                 capture = Some("commands-undo");
             }
             57 => {
                 wait!(idle && !has("校验.bin"));
-                self.prefs.commands = false;
+                self.prefs.sidebar_view = SidebarView::Files;
                 self.send("test ! -e 校验.bin && echo REMOVED-$((2+2))\r");
             }
             58 => {
@@ -991,7 +1105,7 @@ impl Rusth {
                 );
             }
             67 => {
-                wait!(self.prefs.commands);
+                wait!(self.prefs.sidebar_view == SidebarView::Commands);
                 check_panel_grid(t.unwrap());
                 assert_eq!(self.prefs.sidebar_width(), 360.);
                 eprintln!("Command panel: {} cols", t.unwrap().term.size().0);
@@ -1029,7 +1143,7 @@ impl Rusth {
             }
             75 => wait!(self.popup.is_none()),
             76 => {
-                wait!(!self.prefs.commands);
+                wait!(self.prefs.sidebar_view == SidebarView::Files);
                 check_panel_grid(t.unwrap());
                 assert_eq!(self.prefs.sidebar_width(), 360.);
                 let t = self.tab(id).unwrap();

@@ -641,6 +641,7 @@ impl Rusth {
     pub(super) fn toggle_side(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.prefs.sidebar = !self.prefs.sidebar;
         self.editing_path = false;
+        self.poll_performance(false);
         self.store();
         w.focus(&self.focus, cx)
     }
@@ -768,7 +769,12 @@ impl Rusth {
             }
             match key {
                 "escape" => self.toggle_filter(w, cx),
-                "down" if !self.prefs.commands && !ctrl && !m.alt && !m.shift => {
+                "down"
+                    if self.prefs.sidebar_view == SidebarView::Files
+                        && !ctrl
+                        && !m.alt
+                        && !m.shift =>
+                {
                     self.file_key("home", m, w, cx);
                     if self
                         .current()
@@ -940,7 +946,7 @@ impl Render for Rusth {
                     .overflow_hidden()
                     .child(main),
             );
-        let inline = matches!(&self.modal, Some(Modal::Name(tab, Some(path))) if self.prefs.sidebar && !self.prefs.commands && self.active == *tab && self.current().is_some_and(|t| t.files.iter().any(|e| &e.path == path)));
+        let inline = matches!(&self.modal, Some(Modal::Name(tab, Some(path))) if self.prefs.sidebar && self.prefs.sidebar_view == SidebarView::Files && self.active == *tab && self.current().is_some_and(|t| t.files.iter().any(|e| &e.path == path)));
         let modal_open = self.modal.is_some() && !inline;
         let connection = self
             .current()

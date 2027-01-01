@@ -194,7 +194,7 @@ impl Rusth {
                 .aria_label(topic.name)
                 .flex_shrink_0()
                 .h(px(if layout.narrow { 34. } else { 38. }))
-                .when(matches!(index, 2 | 5 | 7), |el| {
+                .when(matches!(index, 2 | 5 | 8), |el| {
                     el.mt(px(if short { 12. } else { 16. }))
                 })
                 .mb(px(if short { 3. } else { 4. }))
@@ -490,6 +490,8 @@ mod tests {
             ["复制选中文本", "中断当前程序", "复制远程路径", "复制文本"]
         );
         assert_eq!(actions("F2"), ["切换行内预测和列表", "重命名"]);
+        assert_eq!(actions("F5"), ["刷新当前目录", "刷新性能数据"]);
+        assert_eq!(actions("Space"), ["暂停或继续采样"]);
         assert_eq!(actions("ctrl f").len(), 3);
         assert_eq!(actions("Ctrl+Space"), ["查询远端候选"]);
         assert_eq!(actions("Ctrl++"), ["放大字号"]);

@@ -442,7 +442,7 @@ impl Rusth {
                             s.absolute().right_0().top_0().bottom_0().shadow_lg()
                         })
                         .with_animation(
-                            ("sidebar-open", usize::from(self.prefs.commands)),
+                            ("sidebar-open", self.prefs.sidebar_view as usize),
                             Animation::new(Duration::from_millis(130)),
                             |v, t| v.opacity(1. - 0.18 * (1. - t).powi(3)),
                         ),
@@ -567,81 +567,191 @@ impl Rusth {
                 )),
         )
     }
-    fn sidebar(&self, t: &Session, width: f32, w: &Window, cx: &Context<Self>) -> Div {
+    fn sidebar_header(&self, t: &Session, width: f32, cx: &Context<Self>) -> Div {
         let p = self.p;
         let id = t.id;
-        let commands = self.prefs.commands;
-        let mut header = row()
-            .h(px(SIDEBAR_HEADER))
-            .flex_shrink_0()
-            .px(px(12.))
-            .gap(px(4.));
-        let mut switch = row()
-            .bg(rgb(p.sidebar_switch.track))
-            .rounded(px(9.))
-            .p(px(3.));
-        for (mode, name, icon) in [(false, "文件", "folder"), (true, "命令", "terminal")] {
-            let active = mode == commands;
-            switch = switch.child(
+        let compact = width <= 337.;
+        let tool_width = if compact { 30. } else { 34. };
+        // Reserve space for all three file tools even on pages with two.
+        let tab_width = if compact {
+            (width - 120.) / 3.
+        } else {
+            ((width - 141.) / 3.).min(88.)
+        };
+        let view = self.prefs.sidebar_view;
+        let mut tabs = row().flex_shrink_0();
+        for (mode, name, glyph) in [
+            (SidebarView::Files, "文件", "folder"),
+            (SidebarView::Commands, "命令", "terminal"),
+            (SidebarView::Performance, "性能", "pulse"),
+        ] {
+            let active = mode == view;
+            tabs = tabs.child(
                 action(cx, name, move |a, w, c| {
-                    a.prefs.commands = mode;
-                    a.store();
+                    if a.prefs.sidebar_view != mode {
+                        a.prefs.sidebar_view = mode;
+                        a.store();
+                    }
                     a.filter_open = false;
                     a.editing_path = false;
                     a.filter.update(c, |f, c| f.set("", c));
+                    a.poll_performance(false);
                     w.focus(&a.file_focus, c)
                 })
+                .aria_label(name)
+                .aria_selected(active)
+                .group(name)
                 .h(px(28.))
-                .px(px(11.))
-                .gap(px(6.))
-                .rounded(px(7.))
-                .when(active, |v| {
-                    v.bg(rgb(p.sidebar_switch.selected))
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-                .when(!active, |v| v.hover(move |s| s.bg(rgb(p.hover))))
-                .child(ico(icon, 15., if active { p.text } else { p.dim }))
-                .child(label(name, 13., if active { p.text } else { p.dim })),
-            )
+                .w(px(tab_width))
+                .justify_center()
+                .gap(px(if compact { 4. } else { 6. }))
+                .rounded_full()
+                .text_color(rgb(p.dim))
+                .when_else(
+                    active,
+                    |v| {
+                        v.bg(rgb(p.hover))
+                            .text_color(rgb(p.text))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    },
+                    |v| v.hover(move |s| s.bg(sidebar_hover(p)).text_color(rgb(p.text))),
+                )
+                .child(
+                    ico(glyph, 15., if active { p.text } else { p.dim })
+                        .group_hover(name, move |s| s.text_color(rgb(p.text))),
+                )
+                .child(name),
+            );
         }
-        header = header.child(switch).child(spacer()).child(self.ib(
-            cx,
-            "搜索",
-            "search",
-            self.filter_open,
-            Self::toggle_filter,
-        ));
-        if !commands {
-            header = header
-                .when(t.listing.is_some(), |v| {
-                    v.child(self.ib(
-                        cx,
+        let tool =
+            |button: Stateful<Div>, title: &'static str, glyph: &'static str, active: bool| {
+                let color = if !active {
+                    p.dim
+                } else if glyph == "ellipsis" {
+                    p.text
+                } else {
+                    p.accent
+                };
+                button
+                    .aria_label(title)
+                    .group(title)
+                    .w(px(tool_width))
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .rounded_full()
+                    .when_else(
+                        active,
+                        |b| b.bg(rgb(p.hover)),
+                        |b| {
+                            b.hover(move |s| s.bg(sidebar_hover(p)))
+                                .active(move |s| s.bg(rgb(p.hover)))
+                        },
+                    )
+                    .child(ico(glyph, 15., color).when(!active, |img| {
+                        img.group_hover(title, move |s| s.text_color(rgb(p.text)))
+                    }))
+                    .tooltip(move |_, c| c.new(|_| Hint(title.into(), p)).into())
+            };
+        let mut tools = row().flex_shrink_0().rounded_full().bg(rgb(p.sidebar_bg));
+        if view != SidebarView::Performance {
+            tools = tools.child(tool(
+                action(cx, "搜索", Self::toggle_filter),
+                "搜索",
+                "search",
+                self.filter_open,
+            ));
+        }
+        tools = match view {
+            SidebarView::Files => {
+                let reload = if t.listing.is_some() {
+                    tool(
+                        action(cx, "取消目录加载 · Esc", move |a, _, _| {
+                            a.cancel_listing(id)
+                        }),
                         "取消目录加载 · Esc",
                         "x",
                         false,
-                        move |a, _, _| a.cancel_listing(id),
-                    ))
-                })
-                .when(t.listing.is_none(), |v| {
-                    v.child(
-                        self.ib(cx, "刷新 · F5", "refresh-cw", false, move |a, _, _| {
-                            a.refresh_files(id)
-                        }),
                     )
-                })
-                .child(self.menu_button(cx, "更多远程文件操作", "ellipsis", Popup::Files))
-        } else {
-            header = header.child(self.ib(cx, "添加常用命令", "plus", false, |a, w, c| {
-                a.show(Modal::Snippet(a.active, None), w, c)
-            }))
-        }
+                } else {
+                    tool(
+                        action(cx, "刷新 · F5", move |a, _, _| a.refresh_files(id)),
+                        "刷新 · F5",
+                        "refresh-cw",
+                        false,
+                    )
+                };
+                let open = matches!(self.popup, Some((Popup::Files, _)));
+                tools.child(reload).child(self.popup_button(
+                    cx,
+                    "更多远程文件操作",
+                    Popup::Files,
+                    |b| tool(b.aria_expanded(open), "更多远程文件操作", "ellipsis", open),
+                ))
+            }
+            SidebarView::Commands => tools.child(tool(
+                action(cx, "添加常用命令", |a, w, c| {
+                    a.show(Modal::Snippet(a.active, None), w, c)
+                }),
+                "添加常用命令",
+                "plus",
+                false,
+            )),
+            SidebarView::Performance => {
+                let paused = t.performance.paused;
+                let (title, glyph) = if paused {
+                    ("继续采样", "play")
+                } else {
+                    ("暂停采样", "pause")
+                };
+                tools
+                    .child(tool(
+                        action(cx, title, Self::toggle_sampling),
+                        title,
+                        glyph,
+                        paused,
+                    ))
+                    .child(tool(
+                        action(cx, "刷新性能数据", |a, w, c| {
+                            a.poll_performance(true);
+                            w.focus(&a.file_focus, c);
+                        }),
+                        "刷新性能数据 · F5",
+                        "refresh-cw",
+                        false,
+                    ))
+            }
+        };
+        row()
+            .h(px(SIDEBAR_HEADER))
+            .flex_shrink_0()
+            .px(px(if compact { 8. } else { 10. }))
+            .child(
+                row()
+                    .w_full()
+                    .h(px(34.))
+                    .p(px(3.))
+                    .rounded_full()
+                    .bg(rgb(p.sidebar_switch.track))
+                    .justify_between()
+                    .child(tabs)
+                    .child(tools),
+            )
+    }
+    fn sidebar(&self, t: &Session, width: f32, w: &Window, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let id = t.id;
         let mut panel = col()
             .relative()
             .track_focus(&self.file_focus)
             .h_full()
             .flex_shrink_0()
             .bg(rgb(p.sidebar_bg))
-            .child(header);
+            .child(self.sidebar_header(t, width, cx));
+        if self.prefs.sidebar_view == SidebarView::Performance {
+            let panel = self.performance_panel(panel, t, width, w, cx);
+            return self.job_footer(panel, t, w, cx);
+        }
         if self.filter_open {
             panel = panel.child(
                 row()
@@ -654,7 +764,7 @@ impl Rusth {
                     .child(self.ib(cx, "收起搜索", "x", false, Self::toggle_filter)),
             )
         }
-        if commands {
+        if self.prefs.sidebar_view == SidebarView::Commands {
             return self.job_footer(panel.child(self.command_panel(cx)), t, w, cx);
         }
         let path = t.path.clone();
@@ -1612,7 +1722,11 @@ impl Rusth {
         let Some(t) = self.current() else { return };
         let id = t.id;
         let ctrl = modifiers.control;
-        if self.prefs.commands {
+        if self.prefs.sidebar_view == SidebarView::Performance {
+            self.performance_key(key, modifiers, w, cx);
+            return;
+        }
+        if self.prefs.sidebar_view == SidebarView::Commands {
             match key {
                 "f" if ctrl => self.toggle_filter(w, cx),
                 "escape" => w.focus(&self.focus, cx),

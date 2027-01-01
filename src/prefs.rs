@@ -60,6 +60,30 @@ pub fn command_scope(host: &rusth_core::ConnectionInfo, fingerprint: &str) -> St
 pub fn directory_key(path: &str) -> Option<String> {
     (!path.is_empty()).then(|| hex::encode(Sha256::digest(path.as_bytes())))
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarView {
+    #[default]
+    Files,
+    Commands,
+    Performance,
+}
+
+fn sidebar_view<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SidebarView, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Current(SidebarView),
+        Commands(bool),
+    }
+    Ok(match Saved::deserialize(d)? {
+        Saved::Current(view) => view,
+        Saved::Commands(true) => SidebarView::Commands,
+        Saved::Commands(false) => SidebarView::Files,
+    })
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -77,7 +101,8 @@ pub struct Prefs {
     pub font: u8,
     pub width: f32,
     pub sidebar: bool,
-    pub commands: bool,
+    #[serde(alias = "commands", deserialize_with = "sidebar_view")]
+    pub sidebar_view: SidebarView,
     pub library_list: bool,
     pub simple_icons: bool,
     pub host_icons: BTreeMap<String, usize>,
@@ -105,7 +130,7 @@ impl Default for Prefs {
             font: DEFAULT_FONT,
             width: 360.,
             sidebar: true,
-            commands: false,
+            sidebar_view: SidebarView::Files,
             library_list: false,
             simple_icons: false,
             host_icons: BTreeMap::new(),
@@ -386,21 +411,30 @@ mod tests {
         assert!(!saved.follow);
     }
     #[test]
-    fn commands_and_files_share_the_saved_file_width() {
+    fn sidebar_migrates_the_commands_flag_and_shares_one_width() {
         let mut p: Prefs =
             serde_json::from_str(r#"{"width":410,"command_width":260,"commands":true}"#).unwrap();
+        assert_eq!(p.sidebar_view, SidebarView::Commands);
         assert_eq!(p.sidebar_width(), 410.);
         p.resize_sidebar(190.);
         assert_eq!(p.sidebar_width(), 288.);
-        p.commands = false;
+        p.sidebar_view = SidebarView::Files;
         assert_eq!(p.sidebar_width(), 288.);
         p.resize_sidebar(340.);
+        p.sidebar_view = SidebarView::Performance;
         let dir = tempfile::tempdir().unwrap();
         p.save(dir.path()).unwrap();
         let mut loaded = Prefs::load(dir.path()).unwrap();
         assert_eq!(loaded.sidebar_width(), 340.);
-        loaded.commands = true;
+        assert_eq!(loaded.sidebar_view, SidebarView::Performance);
+        loaded.sidebar_view = SidebarView::Commands;
         assert_eq!(loaded.sidebar_width(), 340.);
+        for json in ["{}", r#"{"commands":false}"#] {
+            assert_eq!(
+                serde_json::from_str::<Prefs>(json).unwrap().sidebar_view,
+                SidebarView::Files
+            );
+        }
     }
     #[test]
     fn legacy_history_only_predicts_after_use_and_tracks_hosts_separately() {

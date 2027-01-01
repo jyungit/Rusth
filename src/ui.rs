@@ -2,7 +2,7 @@ use crate::{
     icons::icon,
     input::TextInput,
     local_edits::PendingLocalEdit,
-    prefs::{self, Prefs},
+    prefs::{self, Prefs, SidebarView},
     service::{format_size, AppState, Completion, Id, Inspection, Job, Msg},
     terminal::Terminal,
 };
@@ -98,6 +98,7 @@ struct Session {
     tasks_open: bool,
     pending: Option<PendingDelete>,
     scroll: UniformListScrollHandle,
+    performance: performance::State,
 }
 impl Session {
     fn history_scope(&self) -> Option<&str> {
@@ -193,6 +194,7 @@ impl Session {
             tasks_open: false,
             pending: None,
             scroll: UniformListScrollHandle::new(),
+            performance: Default::default(),
         }
     }
 }
@@ -296,6 +298,8 @@ pub struct Rusth {
     side_drag: bool,
     file_drag: Option<(Point<Pixels>, RemoteEntry)>,
     refresh: u8,
+    monitor: Option<crate::service::Monitor>,
+    window_visible: bool,
 }
 impl Rusth {
     fn field(cx: &mut Context<Self>, text: &str, hint: &str, masked: bool) -> Field {
@@ -325,7 +329,9 @@ impl Rusth {
             }
         })
         .detach();
-        cx.observe_window_visibility(w, |_, visibility, _, cx| {
+        cx.observe_window_visibility(w, |app, visibility, _, cx| {
+            app.window_visible = visibility.is_visible();
+            app.poll_performance(false);
             if visibility.is_visible() {
                 cx.notify();
             }
@@ -445,6 +451,8 @@ impl Rusth {
             side_drag: false,
             file_drag: None,
             refresh: 0,
+            monitor: None,
+            window_visible: w.is_visible(),
         };
         app.sync_host_icons();
         if app.prefs.mcp_enabled {
@@ -508,6 +516,7 @@ mod mcp_settings;
 mod motion;
 use mcp::Launch;
 mod panels;
+mod performance;
 mod settings;
 mod tabs;
 mod tasks;

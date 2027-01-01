@@ -355,7 +355,7 @@ fn shell_startup() -> String {
     format!("exec sh -c '{}'", script.replace('\'', "'\\''"))
 }
 
-async fn request_accepted(channel: &mut russh::Channel<russh::client::Msg>) -> bool {
+pub(crate) async fn request_accepted(channel: &mut russh::Channel<russh::client::Msg>) -> bool {
     // OpenSSH may adjust the initial window before acknowledging exec.
     while let Some(msg) = channel.wait().await {
         match msg {

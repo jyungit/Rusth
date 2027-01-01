@@ -50,6 +50,9 @@ pub(super) fn dot(c: u32) -> Div {
 pub(super) fn spacer() -> Div {
     div().flex_1().min_w_0()
 }
+pub(super) fn sidebar_hover(p: Palette) -> Rgba {
+    rgb(p.field).blend(rgb(p.hover).alpha(0.6))
+}
 pub(super) fn action(
     cx: &Context<Rusth>,
     id: impl Into<ElementId>,
